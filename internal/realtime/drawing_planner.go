@@ -1,11 +1,9 @@
 package realtime
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -41,7 +39,7 @@ func (TemplateDrawingProvider) Plan(ctx context.Context, input DrawingInput) ([]
 	return result, nil
 }
 
-const defaultGeminiDrawingModel = "gemini-2.5-flash"
+const defaultGeminiDrawingModel = defaultGeminiGuessModel
 const defaultGrokDrawingModel = "grok-4.3"
 const defaultGroqDrawingModel = "llama-3.3-70b-versatile"
 const defaultGroqDrawingTimeout = 15 * time.Second
@@ -58,60 +56,29 @@ func (p GeminiDrawingProvider) Plan(ctx context.Context, input DrawingInput) ([]
 	if strings.TrimSpace(p.APIKey) == "" {
 		return nil, fmt.Errorf("gemini API key is not configured")
 	}
-
-	requestContext, cancel := context.WithTimeout(ctx, p.timeout())
+	ctx, cancel := context.WithTimeout(ctx, p.timeout())
 	defer cancel()
-	payload, err := json.Marshal(geminiDrawingRequest{
+
+	payload := geminiDrawingRequest{
 		Contents: []geminiContent{{Parts: []geminiPart{{Text: geminiDrawingPrompt(input)}}}},
 		GenerationConfig: geminiDrawingConfig{
 			Temperature:      0.4,
-			MaxOutputTokens:  2048,
+			MaxOutputTokens:  maxDrawingOutputTokens,
 			ResponseMIMEType: "application/json",
 			ResponseSchema:   geminiDrawingSchema(),
+			ThinkingConfig:   leastGeminiThinking,
 		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("marshal Gemini drawing request: %w", err)
 	}
-
-	request, err := http.NewRequestWithContext(
-		requestContext,
-		http.MethodPost,
-		fmt.Sprintf("%s/v1beta/models/%s:generateContent", p.baseURL(), p.model()),
-		bytes.NewReader(payload),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("create Gemini drawing request: %w", err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("x-goog-api-key", p.APIKey)
-
-	response, err := p.client().Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("call Gemini drawing provider: %w", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("Gemini drawing provider returned status %d", response.StatusCode)
-	}
-
+	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", p.baseURL(), p.model())
 	var result geminiGenerateContentResponse
-	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decode Gemini drawing response: %w", err)
+	if err := postToProvider(ctx, p.client(), "Gemini drawing", endpoint, geminiHeader(p.APIKey), payload, &result); err != nil {
+		return nil, err
 	}
-	if len(result.Candidates) == 0 || len(result.Candidates[0].Content.Parts) == 0 {
-		return nil, fmt.Errorf("Gemini drawing provider returned no candidate")
+	content, err := result.text("Gemini drawing")
+	if err != nil {
+		return nil, err
 	}
-
-	var plan geminiDrawingPlan
-	if err := json.Unmarshal([]byte(result.Candidates[0].Content.Parts[0].Text), &plan); err != nil {
-		return nil, fmt.Errorf("decode Gemini drawing plan: %w", err)
-	}
-	if len(plan.Strokes) == 0 || len(plan.Strokes) > 64 {
-		return nil, fmt.Errorf("Gemini drawing plan has %d strokes", len(plan.Strokes))
-	}
-
-	return strokesFromDrawingPlan(plan, "Gemini")
+	return strokesFromAnswer(content, "Gemini")
 }
 
 // GrokDrawingProvider implements DrawingProvider using xAI's OpenAI-compatible API.
@@ -127,14 +94,14 @@ func (p GrokDrawingProvider) Plan(ctx context.Context, input DrawingInput) ([]Dr
 	if strings.TrimSpace(p.APIKey) == "" {
 		return nil, fmt.Errorf("Grok API key is not configured")
 	}
-
-	requestContext, cancel := context.WithTimeout(ctx, p.timeout())
+	ctx, cancel := context.WithTimeout(ctx, p.timeout())
 	defer cancel()
-	payload, err := json.Marshal(grokChatCompletionRequest{
+
+	payload := grokChatCompletionRequest{
 		Model:       p.model(),
 		Messages:    []grokChatMessage{{Role: "user", Content: geminiDrawingPrompt(input)}},
 		Temperature: 0.4,
-		MaxTokens:   2048,
+		MaxTokens:   maxDrawingOutputTokens,
 		ResponseFormat: &grokResponseFormat{
 			Type: "json_schema",
 			JSONSchema: grokJSONSchemaSpec{
@@ -143,50 +110,16 @@ func (p GrokDrawingProvider) Plan(ctx context.Context, input DrawingInput) ([]Dr
 				Schema: geminiDrawingSchema(),
 			},
 		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("marshal Grok drawing request: %w", err)
 	}
-
-	request, err := http.NewRequestWithContext(
-		requestContext,
-		http.MethodPost,
-		p.baseURL()+"/chat/completions",
-		bytes.NewReader(payload),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("create Grok drawing request: %w", err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+p.APIKey)
-
-	response, err := p.client().Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("call Grok drawing provider: %w", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 8<<10))
-		return nil, fmt.Errorf(
-			"Grok drawing provider returned status %d: %s",
-			response.StatusCode,
-			strings.TrimSpace(string(body)),
-		)
-	}
-
 	var result grokChatCompletionResponse
-	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decode Grok drawing response: %w", err)
+	if err := postToProvider(ctx, p.client(), "Grok drawing", p.baseURL()+"/chat/completions", bearerHeader(p.APIKey), payload, &result); err != nil {
+		return nil, err
 	}
-	if len(result.Choices) == 0 || strings.TrimSpace(result.Choices[0].Message.Content) == "" {
-		return nil, fmt.Errorf("Grok drawing provider returned no candidate")
+	content, err := result.text("Grok drawing")
+	if err != nil {
+		return nil, err
 	}
-
-	var plan geminiDrawingPlan
-	if err := json.Unmarshal([]byte(result.Choices[0].Message.Content), &plan); err != nil {
-		return nil, fmt.Errorf("decode Grok drawing plan: %w", err)
-	}
-	return strokesFromDrawingPlan(plan, "Grok")
+	return strokesFromAnswer(content, "Grok")
 }
 
 func strokesFromDrawingPlan(plan geminiDrawingPlan, provider string) ([]DrawStroke, error) {
@@ -211,10 +144,11 @@ type geminiDrawingRequest struct {
 }
 
 type geminiDrawingConfig struct {
-	Temperature      float64        `json:"temperature"`
-	MaxOutputTokens  int            `json:"maxOutputTokens"`
-	ResponseMIMEType string         `json:"responseMimeType"`
-	ResponseSchema   map[string]any `json:"responseSchema"`
+	Temperature      float64              `json:"temperature"`
+	MaxOutputTokens  int                  `json:"maxOutputTokens"`
+	ResponseMIMEType string               `json:"responseMimeType"`
+	ResponseSchema   map[string]any       `json:"responseSchema"`
+	ThinkingConfig   geminiThinkingConfig `json:"thinkingConfig"`
 }
 
 type geminiDrawingPlan struct {
@@ -239,7 +173,7 @@ func (p GeminiDrawingProvider) client() *http.Client {
 	if p.Client != nil {
 		return p.Client
 	}
-	return http.DefaultClient
+	return providerHTTPClient
 }
 
 func (p GeminiDrawingProvider) model() string {
@@ -267,7 +201,7 @@ func (p GrokDrawingProvider) client() *http.Client {
 	if p.Client != nil {
 		return p.Client
 	}
-	return http.DefaultClient
+	return providerHTTPClient
 }
 
 func (p GrokDrawingProvider) model() string {
@@ -297,71 +231,38 @@ func (p GroqDrawingProvider) Plan(ctx context.Context, input DrawingInput) ([]Dr
 	if strings.TrimSpace(p.APIKey) == "" {
 		return nil, fmt.Errorf("Groq API key is not configured")
 	}
-
-	requestContext, cancel := context.WithTimeout(ctx, p.timeout())
+	ctx, cancel := context.WithTimeout(ctx, p.timeout())
 	defer cancel()
-	prompt := groqDrawingPrompt(input)
-	payload, err := json.Marshal(grokChatCompletionRequest{
+
+	payload := grokChatCompletionRequest{
 		Model:       p.model(),
-		Messages:    []grokChatMessage{{Role: "user", Content: prompt}},
+		Messages:    []grokChatMessage{{Role: "user", Content: groqDrawingPrompt(input)}},
 		Temperature: 0.4,
-		MaxTokens:   2048,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("marshal Groq drawing request: %w", err)
+		MaxTokens:   maxDrawingOutputTokens,
 	}
-
-	request, err := http.NewRequestWithContext(requestContext, http.MethodPost, p.baseURL()+"/chat/completions", bytes.NewReader(payload))
-	if err != nil {
-		return nil, fmt.Errorf("create Groq drawing request: %w", err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+p.APIKey)
-
-	response, err := p.client().Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("call Groq drawing provider: %w", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 8<<10))
-		return nil, fmt.Errorf("Groq drawing provider returned status %d: %s", response.StatusCode, strings.TrimSpace(string(body)))
-	}
-
 	var result grokChatCompletionResponse
-	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decode Groq drawing response: %w", err)
+	if err := postToProvider(ctx, p.client(), "Groq drawing", p.baseURL()+"/chat/completions", bearerHeader(p.APIKey), payload, &result); err != nil {
+		return nil, err
 	}
-	if len(result.Choices) == 0 || strings.TrimSpace(result.Choices[0].Message.Content) == "" {
-		return nil, fmt.Errorf("Groq drawing provider returned no candidate")
-	}
-
-	plan, err := decodeGroqDrawingPlan(result.Choices[0].Message.Content)
+	content, err := result.text("Groq drawing")
 	if err != nil {
 		return nil, err
 	}
-	return strokesFromDrawingPlan(plan, "Groq")
+	return strokesFromAnswer(content, "Groq")
 }
 
-func decodeGroqDrawingPlan(content string) (geminiDrawingPlan, error) {
-	content = strings.TrimSpace(content)
-	if strings.HasPrefix(content, "```") {
-		firstLineEnd := strings.IndexByte(content, '\n')
-		if firstLineEnd == -1 {
-			return geminiDrawingPlan{}, fmt.Errorf("decode Groq drawing plan: incomplete Markdown code fence")
-		}
-		content = strings.TrimSpace(content[firstLineEnd+1:])
-		if !strings.HasSuffix(content, "```") {
-			return geminiDrawingPlan{}, fmt.Errorf("decode Groq drawing plan: unterminated Markdown code fence")
-		}
-		content = strings.TrimSpace(strings.TrimSuffix(content, "```"))
+// strokesFromAnswer reads a drawing plan, which some models wrap in a Markdown
+// code fence.
+func strokesFromAnswer(content, provider string) ([]DrawStroke, error) {
+	if fenced, isFenced := strings.CutPrefix(content, "```"); isFenced {
+		_, fenced, _ = strings.Cut(fenced, "\n")
+		content = strings.TrimSuffix(strings.TrimSpace(fenced), "```")
 	}
-
 	var plan geminiDrawingPlan
 	if err := json.Unmarshal([]byte(content), &plan); err != nil {
-		return geminiDrawingPlan{}, fmt.Errorf("decode Groq drawing plan: %w", err)
+		return nil, fmt.Errorf("%s drawing plan is not valid JSON", provider)
 	}
-	return plan, nil
+	return strokesFromDrawingPlan(plan, provider)
 }
 
 func (p GroqDrawingProvider) baseURL() string {
@@ -375,7 +276,7 @@ func (p GroqDrawingProvider) client() *http.Client {
 	if p.Client != nil {
 		return p.Client
 	}
-	return http.DefaultClient
+	return providerHTTPClient
 }
 
 func (p GroqDrawingProvider) model() string {

@@ -1,11 +1,8 @@
 package realtime
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -36,7 +33,8 @@ func (DeterministicGuessProvider) Guess(ctx context.Context, input GuessInput) (
 	return deterministicTemplateGuess(input.MaskedWord, attempted), nil
 }
 
-const defaultGeminiGuessModel = "gemini-2.5-flash"
+// Google answers requests for the retired gemini-2.5-flash with this model.
+const defaultGeminiGuessModel = "gemini-3.5-flash-lite"
 const defaultGrokGuessModel = "grok-4.3"
 const defaultGroqGuessModel = "llama-3.3-70b-versatile"
 const defaultGroqGuessTimeout = 10 * time.Second
@@ -53,55 +51,26 @@ func (p GeminiGuessProvider) Guess(ctx context.Context, input GuessInput) (strin
 	if strings.TrimSpace(p.APIKey) == "" {
 		return "", fmt.Errorf("gemini API key is not configured")
 	}
-
-	requestContext, cancel := context.WithTimeout(ctx, p.timeout())
+	ctx, cancel := context.WithTimeout(ctx, p.timeout())
 	defer cancel()
 
-	payload, err := json.Marshal(geminiGenerateContentRequest{
+	payload := geminiGenerateContentRequest{
 		Contents: []geminiContent{{
 			Parts: []geminiPart{{Text: geminiGuessPrompt(input)}},
 		}},
 		GenerationConfig: geminiGenerationConfig{
 			Temperature:      0.2,
-			MaxOutputTokens:  16,
+			MaxOutputTokens:  maxGuessOutputTokens,
 			ResponseMIMEType: "text/plain",
+			ThinkingConfig:   leastGeminiThinking,
 		},
-	})
-	if err != nil {
-		return "", fmt.Errorf("marshal Gemini guess request: %w", err)
 	}
-
-	request, err := http.NewRequestWithContext(
-		requestContext,
-		http.MethodPost,
-		fmt.Sprintf("%s/v1beta/models/%s:generateContent", p.baseURL(), p.model()),
-		bytes.NewReader(payload),
-	)
-	if err != nil {
-		return "", fmt.Errorf("create Gemini guess request: %w", err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("x-goog-api-key", p.APIKey)
-
-	response, err := p.client().Do(request)
-	if err != nil {
-		return "", fmt.Errorf("call Gemini guess provider: %w", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return "", fmt.Errorf("Gemini guess provider returned status %d", response.StatusCode)
-	}
-
+	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", p.baseURL(), p.model())
 	var result geminiGenerateContentResponse
-	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result); err != nil {
-		return "", fmt.Errorf("decode Gemini guess response: %w", err)
+	if err := postToProvider(ctx, p.client(), "Gemini guess", endpoint, geminiHeader(p.APIKey), payload, &result); err != nil {
+		return "", err
 	}
-	if len(result.Candidates) == 0 || len(result.Candidates[0].Content.Parts) == 0 {
-		return "", fmt.Errorf("Gemini guess provider returned no candidate")
-	}
-	fmt.Println(strings.TrimSpace(result.Candidates[0].Content.Parts[0].Text), nil)
-
-	return strings.TrimSpace(result.Candidates[0].Content.Parts[0].Text), nil
+	return result.text("Gemini guess")
 }
 
 type geminiGenerateContentRequest struct {
@@ -114,18 +83,28 @@ type geminiContent struct {
 }
 
 type geminiPart struct {
-	Text string `json:"text"`
+	Text    string `json:"text"`
+	Thought bool   `json:"thought,omitempty"`
 }
 
 type geminiGenerationConfig struct {
-	Temperature      float64 `json:"temperature"`
-	MaxOutputTokens  int     `json:"maxOutputTokens"`
-	ResponseMIMEType string  `json:"responseMimeType"`
+	Temperature      float64              `json:"temperature"`
+	MaxOutputTokens  int                  `json:"maxOutputTokens"`
+	ResponseMIMEType string               `json:"responseMimeType"`
+	ThinkingConfig   geminiThinkingConfig `json:"thinkingConfig"`
 }
+
+type geminiThinkingConfig struct {
+	ThinkingLevel string `json:"thinkingLevel"`
+}
+
+// leastGeminiThinking leaves the time and the output limit to the answer.
+var leastGeminiThinking = geminiThinkingConfig{ThinkingLevel: "minimal"}
 
 type geminiGenerateContentResponse struct {
 	Candidates []struct {
-		Content geminiContent `json:"content"`
+		Content      geminiContent `json:"content"`
+		FinishReason string        `json:"finishReason"`
 	} `json:"candidates"`
 }
 
@@ -140,7 +119,7 @@ func (p GeminiGuessProvider) client() *http.Client {
 	if p.Client != nil {
 		return p.Client
 	}
-	return http.DefaultClient
+	return providerHTTPClient
 }
 
 func (p GeminiGuessProvider) model() string {
@@ -170,49 +149,20 @@ func (p GrokGuessProvider) Guess(ctx context.Context, input GuessInput) (string,
 	if strings.TrimSpace(p.APIKey) == "" {
 		return "", fmt.Errorf("Grok API key is not configured")
 	}
-
-	requestContext, cancel := context.WithTimeout(ctx, p.timeout())
+	ctx, cancel := context.WithTimeout(ctx, p.timeout())
 	defer cancel()
-	payload, err := json.Marshal(grokChatCompletionRequest{
+
+	payload := grokChatCompletionRequest{
 		Model:       p.model(),
 		Messages:    []grokChatMessage{{Role: "user", Content: geminiGuessPrompt(input)}},
 		Temperature: 0.2,
-		MaxTokens:   16,
-	})
-	if err != nil {
-		return "", fmt.Errorf("marshal Grok guess request: %w", err)
+		MaxTokens:   maxGuessOutputTokens,
 	}
-
-	request, err := http.NewRequestWithContext(
-		requestContext,
-		http.MethodPost,
-		p.baseURL()+"/chat/completions",
-		bytes.NewReader(payload),
-	)
-	if err != nil {
-		return "", fmt.Errorf("create Grok guess request: %w", err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+p.APIKey)
-
-	response, err := p.client().Do(request)
-	if err != nil {
-		return "", fmt.Errorf("call Grok guess provider: %w", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return "", fmt.Errorf("Grok guess provider returned status %d", response.StatusCode)
-	}
-
 	var result grokChatCompletionResponse
-	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result); err != nil {
-		return "", fmt.Errorf("decode Grok guess response: %w", err)
+	if err := postToProvider(ctx, p.client(), "Grok guess", p.baseURL()+"/chat/completions", bearerHeader(p.APIKey), payload, &result); err != nil {
+		return "", err
 	}
-	if len(result.Choices) == 0 || strings.TrimSpace(result.Choices[0].Message.Content) == "" {
-		return "", fmt.Errorf("Grok guess provider returned no candidate")
-	}
-
-	return strings.TrimSpace(result.Choices[0].Message.Content), nil
+	return result.text("Grok guess")
 }
 
 type grokChatCompletionRequest struct {
@@ -244,6 +194,7 @@ type grokChatCompletionResponse struct {
 		Message struct {
 			Content string `json:"content"`
 		} `json:"message"`
+		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 }
 
@@ -258,7 +209,7 @@ func (p GrokGuessProvider) client() *http.Client {
 	if p.Client != nil {
 		return p.Client
 	}
-	return http.DefaultClient
+	return providerHTTPClient
 }
 
 func (p GrokGuessProvider) model() string {
@@ -288,44 +239,20 @@ func (p GroqGuessProvider) Guess(ctx context.Context, input GuessInput) (string,
 	if strings.TrimSpace(p.APIKey) == "" {
 		return "", fmt.Errorf("Groq API key is not configured")
 	}
-
-	requestContext, cancel := context.WithTimeout(ctx, p.timeout())
+	ctx, cancel := context.WithTimeout(ctx, p.timeout())
 	defer cancel()
-	payload, err := json.Marshal(grokChatCompletionRequest{
+
+	payload := grokChatCompletionRequest{
 		Model:       p.model(),
 		Messages:    []grokChatMessage{{Role: "user", Content: geminiGuessPrompt(input)}},
 		Temperature: 0.2,
-		MaxTokens:   16,
-	})
-	if err != nil {
-		return "", fmt.Errorf("marshal Groq guess request: %w", err)
+		MaxTokens:   maxGuessOutputTokens,
 	}
-
-	request, err := http.NewRequestWithContext(requestContext, http.MethodPost, p.baseURL()+"/chat/completions", bytes.NewReader(payload))
-	if err != nil {
-		return "", fmt.Errorf("create Groq guess request: %w", err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+p.APIKey)
-
-	response, err := p.client().Do(request)
-	if err != nil {
-		return "", fmt.Errorf("call Groq guess provider: %w", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 8<<10))
-		return "", fmt.Errorf("Groq guess provider returned status %d: %s", response.StatusCode, strings.TrimSpace(string(body)))
-	}
-
 	var result grokChatCompletionResponse
-	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result); err != nil {
-		return "", fmt.Errorf("decode Groq guess response: %w", err)
+	if err := postToProvider(ctx, p.client(), "Groq guess", p.baseURL()+"/chat/completions", bearerHeader(p.APIKey), payload, &result); err != nil {
+		return "", err
 	}
-	if len(result.Choices) == 0 || strings.TrimSpace(result.Choices[0].Message.Content) == "" {
-		return "", fmt.Errorf("Groq guess provider returned no candidate")
-	}
-	return strings.TrimSpace(result.Choices[0].Message.Content), nil
+	return result.text("Groq guess")
 }
 
 func (p GroqGuessProvider) baseURL() string {
@@ -339,7 +266,7 @@ func (p GroqGuessProvider) client() *http.Client {
 	if p.Client != nil {
 		return p.Client
 	}
-	return http.DefaultClient
+	return providerHTTPClient
 }
 
 func (p GroqGuessProvider) model() string {
