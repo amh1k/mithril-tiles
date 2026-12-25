@@ -163,6 +163,33 @@ func (m *GameModel) AbandonWithTx(
 	return err
 }
 
+// AbandonStaleGames closes games, with their active rounds, that started longer
+// ago than any game can last. Their server stopped without closing them. It
+// returns the number of closed games and is safe to run at any time.
+func (m *GameModel) AbandonStaleGames(ctx context.Context, olderThan time.Duration) (int, error) {
+	const query = `
+	WITH stale AS (
+		UPDATE games
+		SET status = 'abandoned',
+			ended_at = GREATEST(now(), started_at)
+		WHERE status = 'started'
+			AND started_at < $1
+		RETURNING id
+	), stale_rounds AS (
+		UPDATE game_rounds
+		SET status = 'abandoned',
+			ended_at = GREATEST(now(), game_rounds.started_at)
+		FROM stale
+		WHERE game_rounds.game_id = stale.id
+			AND game_rounds.status = 'started'
+	)
+	SELECT count(*) FROM stale`
+
+	var abandoned int
+	err := m.DB.QueryRow(ctx, query, time.Now().Add(-olderThan)).Scan(&abandoned)
+	return abandoned, err
+}
+
 func (m *GameModel) InsertWithTx(
 	ctx context.Context,
 	tx pgx.Tx,
