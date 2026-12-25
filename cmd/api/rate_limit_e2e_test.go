@@ -32,6 +32,7 @@ func TestExpensiveRoutesAreLimitedPerPerson(t *testing.T) {
 	for _, route := range []struct{ method, path string }{
 		{http.MethodPatch, "/v1/users/update"},
 		{http.MethodPatch, "/v1/users/avatar"},
+		{http.MethodDelete, "/v1/users/delete"},
 		{http.MethodPost, "/v1/rooms/LIMIT1/start"},
 		{http.MethodPost, "/v1/rooms/LIMIT1/ws-ticket"},
 		{http.MethodPost, "/v1/rooms/LIMIT1/bots"},

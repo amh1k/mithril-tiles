@@ -42,6 +42,11 @@ type config struct {
 		// server, whose statement of the client address can then be trusted.
 		bffSharedSecret string
 	}
+	cloudinary struct {
+		cloudName string
+		apiKey    string
+		apiSecret string
+	}
 	realtime struct {
 		messageHistoryCapacity int
 		maxRooms               int
@@ -60,6 +65,8 @@ type application struct {
 	accountLimiter  *clientRateLimiter
 	roomLimiter     *clientRateLimiter
 	passwordLimiter *clientRateLimiter
+	// avatarUploader is nil when no image host is configured.
+	avatarUploader avatarUploader
 }
 
 func main() {
@@ -111,6 +118,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	cfg.cloudinary.cloudName = strings.TrimSpace(os.Getenv("CLOUDINARY_CLOUD_NAME"))
+	cfg.cloudinary.apiKey = strings.TrimSpace(os.Getenv("CLOUDINARY_API_KEY"))
+	cfg.cloudinary.apiSecret = strings.TrimSpace(os.Getenv("CLOUDINARY_API_SECRET"))
 	cfg.cors.trustedOrigins, err = parseTrustedOrigins(corsTrustedOrigins)
 	if err != nil {
 		log.Fatal(err)
@@ -131,6 +141,10 @@ func main() {
 	}
 	if cfg.realtime.maxRooms <= 0 {
 		log.Fatal("max-rooms must be greater than zero")
+	}
+	avatarUploader, err := newAvatarUploader(cfg)
+	if err != nil {
+		log.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	ctx := context.Background()
@@ -178,6 +192,7 @@ func main() {
 		accountLimiter:  newClientRateLimiter(accountLimiterRPS, accountLimiterBurst),
 		roomLimiter:     newClientRateLimiter(roomLimiterRPS, roomLimiterBurst),
 		passwordLimiter: newClientRateLimiter(passwordLimiterRPS, passwordLimiterMaxFailed),
+		avatarUploader:  avatarUploader,
 	}
 	app.abandonStaleGames(ctx)
 	err = app.serve()

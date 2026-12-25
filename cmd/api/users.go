@@ -1,8 +1,8 @@
 package main
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -324,31 +324,57 @@ func (app *application) checkCurrentPassword(
 }
 
 func (app *application) uploadAvatarHandler(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 5<<20)
-
-	err := r.ParseMultipartForm(5 << 20)
+	if app.avatarUploader == nil {
+		app.errorResponse(w, r, http.StatusServiceUnavailable, "avatar uploads are not available")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAvatarRequestSize)
+	err := r.ParseMultipartForm(maxAvatarRequestSize)
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			app.errorResponse(w, r, http.StatusRequestEntityTooLarge, "the upload must not be larger than 5 MB")
+			return
+		}
 		app.badRequestResponse(w, r, err)
 		return
 	}
+	defer r.MultipartForm.RemoveAll()
 
-	file, header, err := r.FormFile("avatar")
+	file, _, err := r.FormFile("avatar")
 	if err != nil {
 		app.badRequestResponse(w, r, err)
 		return
 	}
 	defer file.Close()
-	fmt.Println("uploaded file:", header.Filename)
-	fmt.Println("file size:", header.Size)
-	avatarURL, err := app.uploadToCloudinary(r.Context(), file, header)
+	isImage, err := isAvatarImage(file)
 	if err != nil {
 		app.serverErrorResponse(w, r, err)
 		return
 	}
-	userID := app.contextGetPrincipal(r).User.ID
-	err = app.models.Users.UpdateAvatar(r.Context(), userID, avatarURL)
+	if !isImage {
+		app.failedValidationResponse(w, r, map[string]string{
+			"avatar": "must be a PNG, JPEG, or WebP image",
+		})
+		return
+	}
+
+	userID := app.contextGetPrincipal(r).ID()
+	ctx, cancel := context.WithTimeout(r.Context(), avatarUploadTimeout)
+	defer cancel()
+	avatarURL, err := app.avatarUploader.Upload(ctx, file, newAvatarID(userID))
 	if err != nil {
 		app.serverErrorResponse(w, r, err)
+		return
+	}
+	err = app.models.Users.UpdateAvatar(r.Context(), userID, avatarURL)
+	if err != nil {
+		switch {
+		case errors.Is(err, data.ErrRecordNotFound):
+			app.notFoundResponse(w, r)
+		default:
+			app.serverErrorResponse(w, r, err)
+		}
 		return
 	}
 	err = app.writeJSON(w, http.StatusOK, envelope{
