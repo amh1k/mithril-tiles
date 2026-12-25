@@ -34,8 +34,41 @@ const stroke: DrawStroke = {
   to_y: 1,
 };
 
+const hostId = "550e8400-e29b-41d4-a716-446655440000";
+
+function snapshotMessage(roundNumber: number | null = null) {
+  const active = roundNumber !== null;
+  return {
+    data: JSON.stringify({
+      type: "room_snapshot",
+      data: {
+        version: 1,
+        room_code: "ROOM01",
+        game_state: active ? "started" : "idle",
+        round_state: active ? "started" : "idle",
+        host_id: hostId,
+        players: [],
+        game: active
+          ? {
+              id: "550e8400-e29b-41d4-a716-446655440002",
+              word_pack_id: "550e8400-e29b-41d4-a716-446655440003",
+              round_number: roundNumber,
+              total_rounds: 3,
+              drawer_id: hostId,
+              round_started_at: `2026-07-09T10:0${roundNumber}:00Z`,
+              round_ends_at: `2026-07-09T10:0${roundNumber}:20Z`,
+            }
+          : null,
+        canvas: { revision: 0 },
+        server_time: "2026-07-09T10:00:05Z",
+      },
+    }),
+  };
+}
+
 class MockWebSocket {
   static OPEN = 1;
+  static CLOSED = 3;
 
   readyState = MockWebSocket.OPEN;
   sentMessages: string[] = [];
@@ -351,6 +384,12 @@ describe("useRoomSocket drawing support", () => {
     });
 
     expect(result.current.status).toBe("connected");
+    expect(result.current.retryAttempt).toBe(1);
+
+    act(() => {
+      MockWebSocket.instances[1].emit("message", snapshotMessage());
+    });
+
     expect(result.current.retryAttempt).toBe(0);
     expect(result.current.errorMessage).toBeUndefined();
   });
@@ -417,5 +456,266 @@ describe("useRoomSocket drawing support", () => {
       expect(MockWebSocket.instances).toHaveLength(2);
     });
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("useRoomSocket connection lifecycle", () => {
+  let online = true;
+
+  beforeEach(() => {
+    online = true;
+    MockWebSocket.instances = [];
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.spyOn(window.navigator, "onLine", "get").mockImplementation(
+      () => online,
+    );
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    vi.stubGlobal("fetch", vi.fn(async () => ticketResponse()));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  function ticketResponse() {
+    return Response.json(
+      {
+        websocket_ticket: {
+          ticket: "ticket-123",
+          room_code: "ROOM01",
+          expires_at: "2026-07-07T10:00:30Z",
+          created_at: "2026-07-07T10:00:00Z",
+        },
+      },
+      { status: 201 },
+    );
+  }
+
+  async function advance(milliseconds: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(milliseconds);
+    });
+  }
+
+  async function renderRoom() {
+    const rendered = renderHook(
+      ({ roomCode }) => useRoomSocket({ roomCode: roomCode as RoomCode }),
+      { initialProps: { roomCode: "ROOM01" } },
+    );
+    await advance(0);
+    return rendered;
+  }
+
+  function latestSocket() {
+    return MockWebSocket.instances[MockWebSocket.instances.length - 1];
+  }
+
+  function emit(event: string, payload?: unknown) {
+    act(() => latestSocket().emit(event, payload));
+  }
+
+  function browserGoes(event: "offline" | "online") {
+    online = event === "online";
+    act(() => {
+      window.dispatchEvent(new Event(event));
+    });
+  }
+
+  it.each([
+    [4001, "session_replaced", true],
+    [4002, "room_full", true],
+    [4003, "player_quit", false],
+    [4004, "room_closed", false],
+  ])(
+    "does not reconnect by itself after close code %i",
+    async (code, failureReason, canReconnect) => {
+      const { result } = await renderRoom();
+
+      emit("open");
+      emit("close", { code });
+      browserGoes("offline");
+      browserGoes("online");
+      await advance(60_000);
+
+      expect(MockWebSocket.instances).toHaveLength(1);
+      expect(result.current).toMatchObject({
+        canReconnect,
+        failureReason,
+        status: "failed",
+      });
+      expect(result.current.errorMessage).toBeTruthy();
+    },
+  );
+
+  it.each([1006, 1012, 4008])(
+    "reconnects after close code %i",
+    async (code) => {
+      await renderRoom();
+
+      emit("close", { code });
+      await advance(1_000);
+
+      expect(MockWebSocket.instances).toHaveLength(2);
+    },
+  );
+
+  it("connects again when the player asks for it", async () => {
+    const { result } = await renderRoom();
+    emit("close", { code: 4001 });
+
+    act(() => result.current.reconnect());
+    await advance(0);
+    act(() => result.current.reconnect());
+    await advance(0);
+
+    expect(MockWebSocket.instances).toHaveLength(2);
+    emit("open");
+    emit("message", snapshotMessage());
+    expect(result.current).toMatchObject({
+      canReconnect: false,
+      errorMessage: undefined,
+      failureReason: null,
+      status: "connected",
+    });
+  });
+
+  it("gives up when sockets open but never deliver a snapshot", async () => {
+    const { result } = await renderRoom();
+
+    for (const delay of [1_000, 2_000, 4_000]) {
+      emit("open");
+      emit("close", { code: 1006 });
+      await advance(delay);
+    }
+    emit("open");
+    emit("close", { code: 1006 });
+    await advance(60_000);
+
+    expect(MockWebSocket.instances).toHaveLength(4);
+    expect(result.current).toMatchObject({
+      canReconnect: true,
+      failureReason: "connection_lost",
+      status: "failed",
+    });
+  });
+
+  it("replaces a socket that sends no valid snapshot within 10 seconds", async () => {
+    const { result } = await renderRoom();
+    emit("open");
+    emit("message", { data: '{"type":"room_snapshot","data":{}}' });
+
+    await advance(9_999);
+    expect(result.current.status).toBe("connected");
+    await advance(1);
+    expect(result.current.status).toBe("reconnecting");
+    expect(MockWebSocket.instances[0].readyState).toBe(WebSocket.CLOSED);
+
+    await advance(1_000);
+    expect(MockWebSocket.instances).toHaveLength(2);
+  });
+
+  it("keeps a socket that delivered its snapshot", async () => {
+    const { result } = await renderRoom();
+    emit("open");
+    emit("message", snapshotMessage());
+
+    await advance(60_000);
+
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(result.current.status).toBe("connected");
+  });
+
+  it("shows a surviving socket as connected once the browser is online", async () => {
+    const { result } = await renderRoom();
+    emit("open");
+    emit("message", snapshotMessage());
+
+    browserGoes("offline");
+    expect(result.current.status).toBe("reconnecting");
+    browserGoes("online");
+
+    expect(result.current.status).toBe("connected");
+    expect(result.current.errorMessage).toBeUndefined();
+    expect(MockWebSocket.instances).toHaveLength(1);
+  });
+
+  it("replaces a socket that did not survive being offline", async () => {
+    await renderRoom();
+    emit("open");
+    emit("message", snapshotMessage());
+
+    browserGoes("offline");
+    latestSocket().readyState = 2;
+    browserGoes("online");
+    await advance(0);
+
+    expect(MockWebSocket.instances).toHaveLength(2);
+  });
+
+  it.each([
+    [401, "unauthorized"],
+    [403, "forbidden"],
+    [409, "room_unavailable"],
+  ])(
+    "stops when the ticket is refused with %i",
+    async (status, failureReason) => {
+      vi.mocked(fetch).mockResolvedValue(new Response(null, { status }));
+
+      const { result } = await renderRoom();
+      await advance(60_000);
+
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(result.current).toMatchObject({
+        canReconnect: false,
+        failureReason,
+        status: "failed",
+      });
+    },
+  );
+
+  it.each([429, 502])("retries when the ticket fails with %i", async (status) => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status }));
+
+    await renderRoom();
+    await advance(1_000);
+
+    expect(MockWebSocket.instances).toHaveLength(1);
+  });
+
+  it("ignores unknown messages and warns only in development", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { result } = await renderRoom();
+    emit("open");
+
+    emit("message", { data: '{"type":"from_the_future","data":"castle"}' });
+    expect(warn).not.toHaveBeenCalled();
+
+    vi.stubEnv("NODE_ENV", "development");
+    emit("message", { data: '{"type":"from_the_future","data":"castle"}' });
+    emit("message", { data: "{" });
+    emit("message", { data: new ArrayBuffer(1) });
+
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(warn.mock.calls.flat().join()).not.toContain("castle");
+    expect(result.current.status).toBe("connected");
+  });
+
+  it("forgets everything from the previous room", async () => {
+    const { rerender, result } = await renderRoom();
+    emit("open");
+    emit("message", snapshotMessage());
+    emit("message", { data: "hello from the first room" });
+
+    rerender({ roomCode: "ROOM02" });
+    await advance(0);
+
+    expect(result.current.messages).toEqual([]);
+    expect(result.current.roomSnapshot).toBeNull();
+    expect(result.current.hasReceivedSnapshot).toBe(false);
+    expect(latestSocket().url).toContain("ROOM02");
   });
 });

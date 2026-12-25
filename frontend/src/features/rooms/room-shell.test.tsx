@@ -38,20 +38,24 @@ const principal: Principal = {
 };
 
 function renderRoomShell({
+  canReconnect = false,
   drawStrokes = [],
   drawerWord = null,
   errorMessage,
   finalScoresResponse,
   gameEndedAt = null,
   guessResults = [],
+  hasReceivedSnapshot,
   messages = [],
   participantPrincipalResponses = [],
+  reconnect = vi.fn(),
   roomSnapshot = null,
   sendChatMessage = vi.fn(),
   sendDrawStroke = vi.fn(),
   startGameResponse,
   status = "connected",
 }: {
+  canReconnect?: boolean;
   drawStrokes?: Array<{
     id: number;
     stroke: {
@@ -78,8 +82,10 @@ function renderRoomShell({
       points_awarded: number;
     };
   }>;
+  hasReceivedSnapshot?: boolean;
   messages?: Array<{ id: number; text: string }>;
   participantPrincipalResponses?: unknown[];
+  reconnect?: () => void;
   roomSnapshot?: RealtimeRoomSnapshot | null;
   sendChatMessage?: ReturnType<typeof vi.fn>;
   sendDrawStroke?: ReturnType<typeof vi.fn>;
@@ -108,13 +114,16 @@ function renderRoomShell({
   }
 
   useRoomSocketMock.mockReturnValue({
+    canReconnect,
     drawStrokes,
     drawerWord,
     errorMessage,
     gameEndedAt,
     guessResults,
     guesserWord: null,
+    hasReceivedSnapshot,
     messages,
+    reconnect,
     retryAttempt: 0,
     roomSnapshot,
     sendChatMessage,
@@ -360,6 +369,40 @@ describe("RoomShell", () => {
     expect(
       screen.getByText("Realtime connection unavailable"),
     ).toBeInTheDocument();
+  });
+
+  it("explains why joining failed and offers a manual reconnect", async () => {
+    const user = userEvent.setup();
+    const reconnect = vi.fn();
+    renderRoomShell({
+      canReconnect: true,
+      errorMessage: "This room is full.",
+      hasReceivedSnapshot: false,
+      reconnect,
+      status: "failed",
+    });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("This room is full.");
+    await user.click(screen.getByRole("button", { name: "Reconnect" }));
+
+    expect(reconnect).toHaveBeenCalledOnce();
+  });
+
+  it("offers a reconnect in the room only when it can help", async () => {
+    const user = userEvent.setup();
+    renderRoomShell({
+      canReconnect: false,
+      errorMessage: "You left this room.",
+      hasReceivedSnapshot: true,
+      status: "failed",
+    });
+
+    await lockDefaultWordPack(user);
+
+    expect(screen.getByText("You left this room.")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Reconnect" }),
+    ).not.toBeInTheDocument();
   });
 
   it("shows reconnect progress without enabling chat", async () => {

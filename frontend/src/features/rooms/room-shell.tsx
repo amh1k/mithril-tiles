@@ -633,7 +633,13 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
   }
 
   if (socket.hasReceivedSnapshot === false) {
-    return <RoomSynchronizingPanel socketStatus={socket.status} />;
+    return (
+      <RoomSynchronizingPanel
+        errorMessage={socket.errorMessage}
+        onReconnect={socket.canReconnect ? socket.reconnect : undefined}
+        socketStatus={socket.status}
+      />
+    );
   }
 
   if (wordPack === null && isCurrentPlayerHost) {
@@ -721,6 +727,7 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
 
       <ConnectionNotice
         errorMessage={socket.errorMessage}
+        onReconnect={socket.canReconnect ? socket.reconnect : undefined}
         retryAttempt={socket.retryAttempt}
         status={
           socket.status === "connected" && !showConnectionSuccess
@@ -1164,8 +1171,12 @@ function BotLobbyControls({
 }
 
 function RoomSynchronizingPanel({
+  errorMessage,
+  onReconnect,
   socketStatus,
 }: {
+  errorMessage?: string;
+  onReconnect?: () => void;
   socketStatus: RoomSocketStatus;
 }) {
   return (
@@ -1184,10 +1195,24 @@ function RoomSynchronizingPanel({
             Waiting for the fellowship, host, and game state to be confirmed.
           </p>
           {socketStatus === "failed" && (
-            <p className="mt-4 text-sm font-medium text-[#f0c39b]">
-              The room state could not be loaded. Re-enter the room to try
-              again.
+            <p
+              className="mt-4 text-sm font-medium text-[#f0c39b]"
+              role="alert"
+            >
+              {errorMessage ??
+                "The room state could not be loaded. Re-enter the room to try again."}
             </p>
+          )}
+          {socketStatus === "failed" && onReconnect !== undefined && (
+            <Button
+              className="mt-4"
+              onClick={onReconnect}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Reconnect
+            </Button>
           )}
         </div>
       </section>
@@ -1377,12 +1402,14 @@ function formatSocketStatus(status: string): string {
 
 type ConnectionNoticeProps = {
   errorMessage?: string;
+  onReconnect?: () => void;
   retryAttempt: number;
   status: string;
 };
 
 function ConnectionNotice({
   errorMessage,
+  onReconnect,
   retryAttempt,
   status,
 }: ConnectionNoticeProps) {
@@ -1446,6 +1473,17 @@ function ConnectionNotice({
             {errorMessage ??
               "Chat and drawing are unavailable. Refresh the page to try again."}
           </p>
+          {onReconnect !== undefined && (
+            <Button
+              className="mt-2"
+              onClick={onReconnect}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Reconnect
+            </Button>
+          )}
         </div>
       </div>
     );

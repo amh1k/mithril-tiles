@@ -23,10 +23,22 @@ export type RoomSocketStatus =
   | "closed"
   | "failed";
 
+/** Why the hook stopped trying to connect on its own. */
+export type RoomSocketFailureReason =
+  | "connection_lost"
+  | "session_replaced"
+  | "room_full"
+  | "player_quit"
+  | "room_closed"
+  | "room_unavailable"
+  | "unauthorized"
+  | "forbidden";
+
 type RoomSocketState = {
   drawStrokes: RoomDrawStroke[];
   drawerWord: DrawerWord | null;
   errorMessage?: string;
+  failureReason: RoomSocketFailureReason | null;
   gameEndedAt: number | null;
   guessResults: RoomGuessResult[];
   guesserWord: GuesserWord | null;
@@ -38,6 +50,10 @@ type RoomSocketState = {
 };
 
 type RoomSocketResult = RoomSocketState & {
+  /** Whether trying again by hand can succeed after a failure. */
+  canReconnect: boolean;
+  /** Starts a fresh connection. Does nothing while one is open or pending. */
+  reconnect: () => void;
   sendChatMessage: (message: string) => boolean;
   sendDrawStroke: (stroke: DrawStroke) => boolean;
 };
@@ -65,16 +81,95 @@ type UseRoomSocketOptions = {
 const DEFAULT_MAX_RETRIES = 3;
 const MAX_CHAT_MESSAGES = 100;
 const MAX_DRAW_STROKES = 2_000;
-const ROOM_CODE_UNAVAILABLE_MESSAGE =
-  "This room has already completed a game. Return to play to choose another room.";
+const SNAPSHOT_TIMEOUT_MS = 10_000;
+const OFFLINE_MESSAGE = "You are offline. Reconnection will resume when online.";
 
-class RoomCodeUnavailableError extends Error {}
+type RoomSocketFailure = {
+  message: string;
+  reason: RoomSocketFailureReason;
+};
+
+/** Close codes after which the server does not want this client back. */
+const TERMINAL_CLOSE_CODES = new Map<number, RoomSocketFailure>([
+  [
+    4001,
+    {
+      message:
+        "You joined this room from another tab or device, so this connection was closed.",
+      reason: "session_replaced",
+    },
+  ],
+  [
+    4002,
+    {
+      message: "This room is full. Try again when a player leaves.",
+      reason: "room_full",
+    },
+  ],
+  [4003, { message: "You left this room.", reason: "player_quit" }],
+  [
+    4004,
+    {
+      message: "This room has closed. Return to play to choose another room.",
+      reason: "room_closed",
+    },
+  ],
+]);
+
+const TERMINAL_TICKET_STATUSES = new Map<number, RoomSocketFailure>([
+  [
+    401,
+    {
+      message: "Your session has ended. Sign in again to join this room.",
+      reason: "unauthorized",
+    },
+  ],
+  [
+    403,
+    { message: "You are not allowed to join this room.", reason: "forbidden" },
+  ],
+  [
+    409,
+    {
+      message:
+        "This room has already completed a game. Return to play to choose another room.",
+      reason: "room_unavailable",
+    },
+  ],
+]);
+
+const RECONNECTABLE_FAILURES: ReadonlySet<RoomSocketFailureReason> = new Set([
+  "connection_lost",
+  "session_replaced",
+  "room_full",
+]);
+
+class TerminalTicketError extends Error {
+  constructor(readonly failure: RoomSocketFailure) {
+    super(failure.message);
+  }
+}
+
+const initialRoomSocketState: RoomSocketState = {
+  drawStrokes: [],
+  drawerWord: null,
+  failureReason: null,
+  gameEndedAt: null,
+  guessResults: [],
+  guesserWord: null,
+  hasReceivedSnapshot: false,
+  messages: [],
+  retryAttempt: 0,
+  roomSnapshot: null,
+  status: "idle",
+};
 
 export function useRoomSocket({
   roomCode,
   maxRetries = DEFAULT_MAX_RETRIES,
 }: UseRoomSocketOptions): RoomSocketResult {
   const socketRef = useRef<WebSocket | null>(null);
+  const reconnectRef = useRef<(() => void) | null>(null);
   const nextMessageIdRef = useRef(1);
   const nextStrokeIdRef = useRef(1);
   const nextGuessResultIdRef = useRef(1);
@@ -112,32 +207,25 @@ export function useRoomSocket({
     socket.send(createDrawStrokeMessage(stroke));
     return true;
   }, []);
-  const [state, setState] = useState<RoomSocketState>({
-    drawStrokes: [],
-    drawerWord: null,
-    gameEndedAt: null,
-    guessResults: [],
-    guesserWord: null,
-    hasReceivedSnapshot: false,
-    messages: [],
-    retryAttempt: 0,
-    roomSnapshot: null,
-    status: "idle",
-  });
+  const reconnect = useCallback(() => reconnectRef.current?.(), []);
+  const [state, setState] = useState(initialRoomSocketState);
+  const [stateRoomCode, setStateRoomCode] = useState(roomCode);
+
+  // Nothing received in one room may be shown in another.
+  if (stateRoomCode !== roomCode) {
+    setStateRoomCode(roomCode);
+    setState(initialRoomSocketState);
+  }
 
   useEffect(() => {
-    setState((currentState) => ({
-      ...currentState,
-      hasReceivedSnapshot: false,
-      roomSnapshot: null,
-    }));
-
     const abortController = new AbortController();
     let closedByEffect = false;
     let activeConnectionId = 0;
     let consecutiveFailures = 0;
     let connectionInProgress = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
 
     async function connect(retryAttempt: number) {
       if (
@@ -153,6 +241,7 @@ export function useRoomSocket({
 
       setState((currentState) => ({
         ...currentState,
+        failureReason: null,
         retryAttempt,
         status: retryAttempt === 0 ? "requesting_ticket" : "reconnecting",
       }));
@@ -171,12 +260,8 @@ export function useRoomSocket({
           return;
         }
 
-        if (error instanceof RoomCodeUnavailableError) {
-          setState((currentState) => ({
-            ...currentState,
-            errorMessage: ROOM_CODE_UNAVAILABLE_MESSAGE,
-            status: "failed",
-          }));
+        if (error instanceof TerminalTicketError) {
+          stop(error.failure);
           return;
         }
 
@@ -202,17 +287,20 @@ export function useRoomSocket({
       const socket = new WebSocket(createRoomSocketUrl(roomCode, ticket));
       socketRef.current = socket;
       connectionInProgress = false;
+      snapshotTimer = setTimeout(() => {
+        dropSocket();
+        scheduleReconnect("The room did not respond in time.");
+      }, SNAPSHOT_TIMEOUT_MS);
 
       socket.addEventListener("open", () => {
         if (closedByEffect || connectionId !== activeConnectionId) {
           return;
         }
 
-        consecutiveFailures = 0;
+        // An open socket may still be refused, for example by a full room, so
+        // the retry count is kept until the first snapshot arrives.
         setState((currentState) => ({
           ...currentState,
-          errorMessage: undefined,
-          retryAttempt: 0,
           status: "connected",
         }));
       });
@@ -270,12 +358,18 @@ export function useRoomSocket({
         }
 
         if (parsedMessage.type === "room_snapshot") {
+          clearSnapshotTimer();
+          consecutiveFailures = 0;
           setState((currentState) => {
             const previousRoundKey = activeRoundKey(currentState.roomSnapshot);
             const nextRoundKey = activeRoundKey(parsedMessage.snapshot);
 
             return {
               ...currentState,
+              // While offline the notice stays until the browser is back.
+              ...(navigator.onLine
+                ? { errorMessage: undefined, retryAttempt: 0 }
+                : {}),
               hasReceivedSnapshot: true,
               drawerWord:
                 parsedMessage.snapshot.round_state === "started" &&
@@ -316,19 +410,25 @@ export function useRoomSocket({
             ...currentState,
             guesserWord: parsedMessage.guesserWord,
           }));
+          return;
+        }
+
+        if (parsedMessage.type === "protocol_error") {
+          warnAboutIgnoredMessage(parsedMessage.reason);
         }
       });
 
-      socket.addEventListener("close", () => {
+      socket.addEventListener("close", (event) => {
         if (closedByEffect || connectionId !== activeConnectionId) {
           return;
         }
 
-        if (socketRef.current === socket) {
-          socketRef.current = null;
+        dropSocket();
+        const failure = TERMINAL_CLOSE_CODES.get(event.code);
+        if (failure !== undefined) {
+          stop(failure);
+          return;
         }
-
-        activeConnectionId++;
         scheduleReconnect("The realtime connection closed unexpectedly.");
       });
 
@@ -341,6 +441,38 @@ export function useRoomSocket({
       });
     }
 
+    function clearRetryTimer() {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+
+    function clearSnapshotTimer() {
+      clearTimeout(snapshotTimer);
+      snapshotTimer = undefined;
+    }
+
+    /** Detaches the current socket: its later events are ignored. */
+    function dropSocket() {
+      const socket = socketRef.current;
+      clearSnapshotTimer();
+      activeConnectionId++;
+      socketRef.current = null;
+      socket?.close();
+    }
+
+    /** Gives up until the player asks for a new connection. */
+    function stop(failure: RoomSocketFailure) {
+      stopped = true;
+      clearRetryTimer();
+      setState((currentState) => ({
+        ...currentState,
+        errorMessage: failure.message,
+        failureReason: failure.reason,
+        retryAttempt: 0,
+        status: "failed",
+      }));
+    }
+
     function scheduleReconnect(errorMessage: string) {
       if (retryTimer !== undefined || closedByEffect) {
         return;
@@ -349,8 +481,7 @@ export function useRoomSocket({
       if (!navigator.onLine) {
         setState((currentState) => ({
           ...currentState,
-          errorMessage:
-            "You are offline. Reconnection will resume when online.",
+          errorMessage: OFFLINE_MESSAGE,
           status: "reconnecting",
         }));
         return;
@@ -360,6 +491,7 @@ export function useRoomSocket({
         setState((currentState) => ({
           ...currentState,
           errorMessage,
+          failureReason: "connection_lost",
           retryAttempt: consecutiveFailures,
           status: "failed",
         }));
@@ -382,14 +514,15 @@ export function useRoomSocket({
     }
 
     function handleOffline() {
-      if (retryTimer !== undefined) {
-        clearTimeout(retryTimer);
-        retryTimer = undefined;
+      if (stopped) {
+        return;
       }
 
+      clearRetryTimer();
       setState((currentState) => ({
         ...currentState,
-        errorMessage: "You are offline. Reconnection will resume when online.",
+        errorMessage: OFFLINE_MESSAGE,
+        failureReason: null,
         status: "reconnecting",
       }));
     }
@@ -397,15 +530,40 @@ export function useRoomSocket({
     function handleOnline() {
       if (
         closedByEffect ||
+        stopped ||
         retryTimer !== undefined ||
-        connectionInProgress ||
-        socketRef.current !== null
+        connectionInProgress
       ) {
         return;
       }
 
-      void connect(consecutiveFailures);
+      if (socketRef.current?.readyState === WebSocket.OPEN) {
+        // The socket survived. If it was still waiting for its first snapshot,
+        // the snapshot timer keeps guarding it.
+        setState((currentState) => ({
+          ...currentState,
+          errorMessage: undefined,
+          retryAttempt: consecutiveFailures,
+          status: "connected",
+        }));
+        return;
+      }
+
+      dropSocket();
+      consecutiveFailures = 0;
+      void connect(0);
     }
+
+    reconnectRef.current = () => {
+      if (closedByEffect || connectionInProgress || socketRef.current !== null) {
+        return;
+      }
+
+      clearRetryTimer();
+      stopped = false;
+      consecutiveFailures = 0;
+      void connect(0);
+    };
 
     window.addEventListener("offline", handleOffline);
     window.addEventListener("online", handleOnline);
@@ -416,10 +574,9 @@ export function useRoomSocket({
       abortController.abort();
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener("online", handleOnline);
-
-      if (retryTimer !== undefined) {
-        clearTimeout(retryTimer);
-      }
+      reconnectRef.current = null;
+      clearRetryTimer();
+      clearSnapshotTimer();
 
       socketRef.current?.close();
       socketRef.current = null;
@@ -428,6 +585,10 @@ export function useRoomSocket({
 
   return {
     ...state,
+    canReconnect:
+      state.failureReason !== null &&
+      RECONNECTABLE_FAILURES.has(state.failureReason),
+    reconnect,
     sendChatMessage,
     sendDrawStroke,
   };
@@ -452,8 +613,9 @@ async function requestRoomTicket(
   });
 
   if (!response.ok) {
-    if (response.status === 409) {
-      throw new RoomCodeUnavailableError();
+    const failure = TERMINAL_TICKET_STATUSES.get(response.status);
+    if (failure !== undefined) {
+      throw new TerminalTicketError(failure);
     }
     throw new Error("The realtime ticket request was rejected.");
   }
@@ -476,6 +638,13 @@ function createRoomSocketUrl(roomCode: RoomCode, ticket: string): string {
   );
   url.searchParams.set("ticket", ticket);
   return url.toString();
+}
+
+/** Never logs the message itself: it may contain the word being drawn. */
+function warnAboutIgnoredMessage(reason: string) {
+  if (process.env.NODE_ENV === "development") {
+    console.warn(`Ignored a room message: ${reason}`);
+  }
 }
 
 function reconnectDelayMs(retryAttempt: number): number {
