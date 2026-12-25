@@ -8,7 +8,7 @@ a short-lived ticket.
 
 ## Setup
 
-Requires Node.js 20.9 or newer and a running backend (see the README in the
+Requires Node.js 22.12 or newer and a running backend (see the README in the
 repository root).
 
 ```bash
