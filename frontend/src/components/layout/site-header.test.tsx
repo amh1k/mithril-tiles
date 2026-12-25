@@ -18,7 +18,10 @@ const router = vi.hoisted(() => ({
   replace: vi.fn(),
 }));
 
+const pathname = vi.hoisted(() => ({ current: "/" }));
+
 vi.mock("next/navigation", () => ({
+  usePathname: () => pathname.current,
   useRouter: () => router,
 }));
 
@@ -32,6 +35,7 @@ describe("SiteHeader", () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+    pathname.current = "/";
     vi.unstubAllGlobals();
   });
 
@@ -53,11 +57,59 @@ describe("SiteHeader", () => {
       await screen.findByRole("link", { name: "Sign in" }),
     ).toHaveAttribute("href", "/login");
     expect(
-      screen.getByRole("link", { name: "Register" }),
-    ).toHaveAttribute("href", "/register");
+      screen.queryByRole("link", { name: "Admin" }),
+    ).not.toBeInTheDocument();
   });
 
-  it("shows the principal and clears cached identity after logout", async () => {
+  it("leaves rooms without a site header", () => {
+    pathname.current = "/room/ABC123";
+    renderWithQueryClient(<SiteHeader />);
+
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("links admins to the admin pages", async () => {
+    fetchMock.mockResolvedValue(
+      Response.json({
+        principal: {
+          type: "user",
+          id: "1a34b2da-1280-4f70-aeca-08c8f34426c6",
+          display_name: "Player One",
+          handle: "player-one",
+          role: "admin",
+        },
+      }),
+    );
+    renderWithQueryClient(<SiteHeader />);
+
+    expect(
+      await screen.findByRole("link", { name: "Admin" }),
+    ).toHaveAttribute("href", "/admin");
+  });
+
+  it("says that the player is still signed in when sign out fails", async () => {
+    const user = userEvent.setup();
+    const principal = {
+      type: "guest" as const,
+      id: "1a34b2da-1280-4f70-aeca-08c8f34426c6",
+      display_name: "Guest One",
+    };
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ principal }))
+      .mockResolvedValueOnce(new Response(null, { status: 502 }));
+    const { queryClient } = renderWithQueryClient(<SiteHeader />);
+
+    await user.click(await screen.findByRole("button", { name: "Sign out" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "You are still signed in.",
+    );
+    expect(queryClient.getQueryData(authSessionQueryKey)).toEqual(principal);
+    expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it("clears the cached identity after sign out", async () => {
     const user = userEvent.setup();
     const principal = {
       type: "user" as const,
@@ -70,11 +122,7 @@ describe("SiteHeader", () => {
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     const { queryClient } = renderWithQueryClient(<SiteHeader />);
 
-    expect(
-      await screen.findByRole("link", { name: "Player One" }),
-    ).toHaveAttribute("href", "/play");
-
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await screen.findByRole("button", { name: "Sign out" }));
 
     await waitFor(() => {
       expect(router.replace).toHaveBeenCalledWith("/");

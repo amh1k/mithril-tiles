@@ -1,27 +1,16 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "../styles/tokens.css" layer(components);
+@import "../styles/shell.css" layer(components);
+@import "../styles/room.css" layer(components);
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-alegreya);
-  --font-mono: var(--font-geist-mono);
-  --font-heading: var(--font-cinzel);
-  --color-sidebar-ring: var(--sidebar-ring);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar: var(--sidebar);
-  --color-chart-5: var(--chart-5);
-  --color-chart-4: var(--chart-4);
-  --color-chart-3: var(--chart-3);
-  --color-chart-2: var(--chart-2);
-  --color-chart-1: var(--chart-1);
+  --font-sans: var(--font-alegreya-sans);
+  --font-heading: var(--font-grenze);
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
@@ -55,67 +44,25 @@
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-exit: cubic-bezier(0.4, 0, 1, 1);
-  --background: #bba88d;
-  --foreground: #2b1e12;
-  --card: #bba88d;
-  --card-foreground: #2b1e12;
-  --popover: #bba88d;
-  --popover-foreground: #2b1e12;
-  --primary: #5d542b;
-  --primary-foreground: #bba88d;
-  --secondary: #946440;
-  --secondary-foreground: #2b1e12;
-  --muted: #bba88d;
-  --muted-foreground: #5d542b;
-  --accent: #6e6c34;
-  --accent-foreground: #bba88d;
-  --destructive: #946440;
-  --border: #946440;
-  --input: #946440;
-  --ring: #6e6c34;
-  --chart-1: #5d542b;
-  --chart-2: #946440;
-  --chart-3: #6e6c34;
-  --chart-4: #bba88d;
-  --chart-5: #2b1e12;
-  --radius: 0.45rem;
-  --sidebar: #bba88d;
-  --sidebar-foreground: #2b1e12;
-  --sidebar-primary: #5d542b;
-  --sidebar-primary-foreground: #bba88d;
-  --sidebar-accent: #946440;
-  --sidebar-accent-foreground: #2b1e12;
-  --sidebar-border: #946440;
-  --sidebar-ring: #6e6c34;
-}
-
-.dark {
-  --background: #2b1e12;
-  --foreground: #bba88d;
-  --card: #2b1e12;
-  --card-foreground: #bba88d;
-  --popover: #2b1e12;
-  --popover-foreground: #bba88d;
-  --primary: #bba88d;
-  --primary-foreground: #2b1e12;
-  --secondary: #946440;
-  --secondary-foreground: #bba88d;
-  --muted: #5d542b;
-  --muted-foreground: #bba88d;
-  --accent: #6e6c34;
-  --accent-foreground: #bba88d;
-  --destructive: #946440;
-  --border: #946440;
-  --input: #946440;
-  --ring: #bba88d;
-  --sidebar: #2b1e12;
-  --sidebar-foreground: #bba88d;
-  --sidebar-primary: #bba88d;
-  --sidebar-primary-foreground: #2b1e12;
-  --sidebar-accent: #5d542b;
-  --sidebar-accent-foreground: #bba88d;
-  --sidebar-border: #946440;
-  --sidebar-ring: #bba88d;
+  --background: var(--lapis);
+  --foreground: var(--vellum);
+  --card: var(--lapis);
+  --card-foreground: var(--vellum);
+  --popover: var(--lapis);
+  --popover-foreground: var(--vellum);
+  --primary: var(--vellum);
+  --primary-foreground: var(--ink);
+  --secondary: var(--lapis-lift);
+  --secondary-foreground: var(--vellum);
+  --muted: var(--lapis-lift);
+  --muted-foreground: var(--mithril);
+  --accent: var(--lapis-lift);
+  --accent-foreground: var(--vellum);
+  --destructive: #ffc3b0;
+  --border: var(--lapis-line);
+  --input: var(--lapis-line);
+  --ring: var(--gold-pale);
+  --radius: 3px;
 }
 
 @layer base {
@@ -123,62 +70,26 @@
     @apply border-border outline-ring/50;
   }
   body {
-    @apply bg-background text-foreground;
     min-width: 20rem;
     overflow-x: clip;
+    color: var(--vellum);
+    font: 500 var(--t-body) / 1.45 var(--body);
     text-rendering: optimizeLegibility;
-    background-image:
-      linear-gradient(rgb(244 228 190 / 28%), rgb(216 184 126 / 22%)),
-      radial-gradient(circle at center, transparent 45%, rgb(62 42 30 / 24%) 130%),
-      url("/textures/parchment-background.png");
-    background-position: center;
-    background-repeat: no-repeat;
-    background-size: cover;
-    background-attachment: fixed;
-  }
-  .dark body {
-    background-image:
-      linear-gradient(rgb(43 30 18 / 54%), rgb(43 30 18 / 62%)),
-      radial-gradient(circle at center, transparent 38%, rgb(43 30 18 / 38%) 125%),
-      url("/textures/parchment-background.png");
   }
   html {
     @apply font-sans;
-    scroll-behavior: smooth;
+    background: #b98f4e;
   }
-  ::selection {
-    background: rgb(110 108 52 / 42%);
-    color: #2b1e12;
-  }
-  :where(a, button, input, textarea, select, [tabindex]):focus-visible {
-    outline: 2px solid #bba88d;
-    outline-offset: 3px;
+  button:not(:disabled) {
+    cursor: pointer;
   }
   :where(a, button, input, textarea, select) {
-    -webkit-tap-highlight-color: rgb(148 100 64 / 24%);
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
   }
-  h1,
-  h2,
-  h3,
-  [data-slot="card-title"] {
-    font-family: var(--font-cinzel), serif;
-    letter-spacing: 0.025em;
-  }
-  [data-slot="card"] {
-    border: 1px solid color-mix(in srgb, var(--border) 82%, #3e2a1e);
-    background-image: linear-gradient(145deg, rgb(255 250 224 / 22%), transparent 55%);
-    box-shadow:
-      0 10px 24px rgb(62 42 30 / 12%),
-      inset 0 0 0 1px rgb(255 244 205 / 24%);
-  }
-  [data-slot="input"] {
-    background-color: color-mix(in srgb, var(--card) 76%, transparent);
-    box-shadow: inset 0 1px 3px rgb(62 42 30 / 12%);
-  }
-  [data-slot="button"] {
-    font-family: var(--font-cinzel), serif;
-    letter-spacing: 0.025em;
-    box-shadow: inset 0 1px 0 rgb(255 248 218 / 22%);
+  ::selection {
+    background: var(--gold);
+    color: var(--ink);
   }
 }
 
