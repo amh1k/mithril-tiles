@@ -73,6 +73,7 @@ import {
   type RoomSnapshot,
 } from "@/features/rooms/room-state";
 import {
+  playableWordPacks,
   wordPacksResponseSchema,
   type WordPack,
 } from "@/features/rooms/word-pack";
@@ -461,9 +462,7 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
         return;
       }
 
-      const activeWordPacks = parsedResponse.data.word_packs.filter(
-        (pack) => pack.is_active,
-      );
+      const activeWordPacks = playableWordPacks(parsedResponse.data.word_packs);
 
       setWordPacks(activeWordPacks);
       setSelectedWordPackId(activeWordPacks[0]?.id ?? "");
