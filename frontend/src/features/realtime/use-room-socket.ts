@@ -39,14 +39,6 @@ export type RoomSocketFailureReason =
   | "forbidden";
 
 type RoomSocketState = {
-  /**
-   * Increases whenever `drawStrokes` was replaced by the server's copy of the
-   * canvas, which means that everything drawn so far must be cleared.
-   */
-  canvasRevision: number;
-  /** The round that the last server copy of the canvas belongs to. */
-  canvasRoundNumber: number | null;
-  drawStrokes: RoomDrawStroke[];
   drawerWord: DrawerWord | null;
   errorMessage?: string;
   failureReason: RoomSocketFailureReason | null;
@@ -76,11 +68,6 @@ export type RoomChatMessage = {
   text: string;
 };
 
-export type RoomDrawStroke = {
-  id: number;
-  stroke: DrawStroke;
-};
-
 export type RoomGuessResult = {
   id: number;
   result: GuessResult;
@@ -95,7 +82,6 @@ type UseRoomSocketOptions = {
 
 const DEFAULT_MAX_RETRIES = 3;
 const MAX_CHAT_MESSAGES = 100;
-const MAX_DRAW_STROKES = 2_000;
 const SNAPSHOT_TIMEOUT_MS = 10_000;
 const OFFLINE_MESSAGE = "You are offline. Reconnection will resume when online.";
 
@@ -166,9 +152,6 @@ class TerminalTicketError extends Error {
 }
 
 const initialRoomSocketState: RoomSocketState = {
-  canvasRevision: 0,
-  canvasRoundNumber: null,
-  drawStrokes: [],
   drawerWord: null,
   failureReason: null,
   gameEndedAt: null,
@@ -189,7 +172,6 @@ export function useRoomSocket({
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<(() => void) | null>(null);
   const nextMessageIdRef = useRef(1);
-  const nextStrokeIdRef = useRef(1);
   const nextGuessResultIdRef = useRef(1);
   const ticketEndpoint = useMemo(
     () => `/api/rooms/${encodeURIComponent(roomCode)}/ticket`,
@@ -368,13 +350,6 @@ export function useRoomSocket({
           }
 
           strokeStore.append(parsedMessage.stroke);
-          setState((currentState) => ({
-            ...currentState,
-            drawStrokes: appendBoundedStroke(currentState.drawStrokes, {
-              id: nextStrokeIdRef.current++,
-              stroke: parsedMessage.stroke,
-            }),
-          }));
           return;
         }
 
@@ -391,22 +366,6 @@ export function useRoomSocket({
 
           canvasRoundNumber = roundNumber;
           strokeStore.replace(strokes);
-          const numberedStrokes = strokes
-            .slice(-MAX_DRAW_STROKES)
-            .map((stroke) => ({ id: nextStrokeIdRef.current++, stroke }));
-          setState((currentState) => {
-            const currentRound = currentState.roomSnapshot?.game?.round_number;
-            if (currentRound !== undefined && roundNumber < currentRound) {
-              return currentState;
-            }
-
-            return {
-              ...currentState,
-              canvasRevision: currentState.canvasRevision + 1,
-              canvasRoundNumber: roundNumber,
-              drawStrokes: numberedStrokes,
-            };
-          });
           return;
         }
 
@@ -438,12 +397,6 @@ export function useRoomSocket({
           setState((currentState) => {
             const previousRoundKey = activeRoundKey(currentState.roomSnapshot);
             const nextRoundKey = activeRoundKey(parsedMessage.snapshot);
-            // The canvas of a round may arrive just before its first snapshot.
-            const keepsStrokes =
-              previousRoundKey === nextRoundKey ||
-              (nextRoundKey !== null &&
-                currentState.canvasRoundNumber ===
-                  parsedMessage.snapshot.game?.round_number);
 
             return {
               ...currentState,
@@ -464,7 +417,6 @@ export function useRoomSocket({
                   parsedMessage.snapshot.game?.round_number
                   ? currentState.guesserWord
                   : null,
-              drawStrokes: keepsStrokes ? currentState.drawStrokes : [],
               guessResults:
                 previousRoundKey === nextRoundKey
                   ? currentState.guessResults
@@ -749,13 +701,6 @@ function appendBoundedMessage(
   message: RoomChatMessage,
 ): RoomChatMessage[] {
   return [...messages, message].slice(-MAX_CHAT_MESSAGES);
-}
-
-function appendBoundedStroke(
-  strokes: RoomDrawStroke[],
-  stroke: RoomDrawStroke,
-): RoomDrawStroke[] {
-  return [...strokes, stroke].slice(-MAX_DRAW_STROKES);
 }
 
 function appendBoundedGuessResult(

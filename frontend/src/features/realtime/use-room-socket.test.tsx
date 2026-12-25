@@ -177,12 +177,7 @@ describe("useRoomSocket drawing support", () => {
     });
 
     await waitFor(() => {
-      expect(result.current.drawStrokes).toEqual([
-        {
-          id: 1,
-          stroke,
-        },
-      ]);
+      expect(result.current.strokeStore.getStrokes()).toEqual([stroke]);
     });
     expect(result.current.messages).toEqual([]);
   });
@@ -731,23 +726,20 @@ describe("useRoomSocket connection lifecycle", () => {
     }
     const redStroke = { ...stroke, color: "#ef4444" };
 
-    it("replaces the strokes and signals a redraw", async () => {
+    it("replaces the strokes", async () => {
       const { result } = await renderRoom();
       emit("message", snapshotMessage(1));
       emit("message", { data: createDrawStrokeMessage(stroke) });
       const before = result.current;
+      expect(before.strokeStore.getStrokes()).toEqual([stroke]);
 
       emit("message", canvasMessage(1, [redStroke, redStroke]));
 
-      expect(result.current.drawStrokes.map((item) => item.stroke)).toEqual([
+      expect(result.current).toBe(before);
+      expect(result.current.strokeStore.getStrokes()).toEqual([
         redStroke,
         redStroke,
       ]);
-      expect(result.current.canvasRevision).toBe(before.canvasRevision + 1);
-      const ids = [...before.drawStrokes, ...result.current.drawStrokes].map(
-        (item) => item.id,
-      );
-      expect(new Set(ids).size).toBe(3);
     });
 
     it("survives a snapshot of the same round that arrives later", async () => {
@@ -755,10 +747,10 @@ describe("useRoomSocket connection lifecycle", () => {
 
       emit("message", canvasMessage(2, [redStroke]));
       emit("message", snapshotMessage(2));
-      expect(result.current.drawStrokes).toHaveLength(1);
+      expect(result.current.strokeStore.getStrokes()).toHaveLength(1);
 
       emit("message", snapshotMessage(3));
-      expect(result.current.drawStrokes).toEqual([]);
+      expect(result.current.strokeStore.getStrokes()).toEqual([]);
     });
 
     it("ignores the canvas of an earlier round", async () => {
@@ -767,31 +759,6 @@ describe("useRoomSocket connection lifecycle", () => {
 
       emit("message", canvasMessage(1, [redStroke]));
 
-      expect(result.current.drawStrokes).toEqual([]);
-      expect(result.current.canvasRevision).toBe(0);
-    });
-
-    it("keeps the drawing out of React state", async () => {
-      const { result } = await renderRoom();
-      emit("message", snapshotMessage(1));
-      emit("message", { data: createDrawStrokeMessage(stroke) });
-
-      expect(result.current.strokeStore.getStrokes()).toEqual([stroke]);
-
-      emit("message", canvasMessage(1, [redStroke, redStroke]));
-      expect(result.current.strokeStore.getStrokes()).toEqual([
-        redStroke,
-        redStroke,
-      ]);
-
-      emit("message", canvasMessage(2, [redStroke]));
-      emit("message", snapshotMessage(2));
-      expect(result.current.strokeStore.getStrokes()).toEqual([redStroke]);
-
-      emit("message", canvasMessage(1, [stroke, stroke]));
-      expect(result.current.strokeStore.getStrokes()).toEqual([redStroke]);
-
-      emit("message", snapshotMessage(3));
       expect(result.current.strokeStore.getStrokes()).toEqual([]);
     });
 
