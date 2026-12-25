@@ -3,6 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  createStrokeStore,
+  type StrokeStore,
+} from "@/features/drawing/stroke-store";
+import {
   parseRoomSocketMessage,
   type DrawStroke,
   type DrawerWord,
@@ -63,6 +67,8 @@ type RoomSocketResult = RoomSocketState & {
   reconnect: () => void;
   sendChatMessage: (message: string) => boolean;
   sendDrawStroke: (stroke: DrawStroke) => boolean;
+  /** The drawing of the current round. It changes without a render. */
+  strokeStore: StrokeStore;
 };
 
 export type RoomChatMessage = {
@@ -81,6 +87,8 @@ export type RoomGuessResult = {
 };
 
 type UseRoomSocketOptions = {
+  /** Lets the hook ignore this player's own strokes if the server echoes them. */
+  principalId?: string;
   roomCode: RoomCode;
   maxRetries?: number;
 };
@@ -176,6 +184,7 @@ const initialRoomSocketState: RoomSocketState = {
 export function useRoomSocket({
   roomCode,
   maxRetries = DEFAULT_MAX_RETRIES,
+  principalId,
 }: UseRoomSocketOptions): RoomSocketResult {
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<(() => void) | null>(null);
@@ -218,6 +227,7 @@ export function useRoomSocket({
   }, []);
   const reconnect = useCallback(() => reconnectRef.current?.(), []);
   const [state, setState] = useState(initialRoomSocketState);
+  const [strokeStore] = useState(createStrokeStore);
   const [stateRoomCode, setStateRoomCode] = useState(roomCode);
 
   // Nothing received in one room may be shown in another.
@@ -235,6 +245,9 @@ export function useRoomSocket({
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
+    let latestSnapshot: RealtimeRoomSnapshot | null = null;
+    let canvasRoundNumber: number | null = null;
+    strokeStore.replace([]);
 
     async function connect(retryAttempt: number) {
       if (
@@ -345,6 +358,16 @@ export function useRoomSocket({
         }
 
         if (parsedMessage.type === "draw_stroke") {
+          // Only the drawer draws, so this can only be an echo: older servers
+          // return strokes to the player who sent them.
+          if (
+            principalId !== undefined &&
+            latestSnapshot?.game?.drawer_id === principalId
+          ) {
+            return;
+          }
+
+          strokeStore.append(parsedMessage.stroke);
           setState((currentState) => ({
             ...currentState,
             drawStrokes: appendBoundedStroke(currentState.drawStrokes, {
@@ -358,6 +381,16 @@ export function useRoomSocket({
         if (parsedMessage.type === "canvas_state") {
           const { round_number: roundNumber, strokes } =
             parsedMessage.canvasState;
+          const latestRoundNumber = latestSnapshot?.game?.round_number;
+          if (
+            latestRoundNumber !== undefined &&
+            roundNumber < latestRoundNumber
+          ) {
+            return;
+          }
+
+          canvasRoundNumber = roundNumber;
+          strokeStore.replace(strokes);
           const numberedStrokes = strokes
             .slice(-MAX_DRAW_STROKES)
             .map((stroke) => ({ id: nextStrokeIdRef.current++, stroke }));
@@ -391,6 +424,17 @@ export function useRoomSocket({
         if (parsedMessage.type === "room_snapshot") {
           clearSnapshotTimer();
           consecutiveFailures = 0;
+          const nextKey = activeRoundKey(parsedMessage.snapshot);
+          if (
+            activeRoundKey(latestSnapshot) !== nextKey &&
+            // The canvas of a round may arrive just before its first snapshot.
+            (nextKey === null ||
+              canvasRoundNumber !== parsedMessage.snapshot.game?.round_number)
+          ) {
+            canvasRoundNumber = null;
+            strokeStore.replace([]);
+          }
+          latestSnapshot = parsedMessage.snapshot;
           setState((currentState) => {
             const previousRoundKey = activeRoundKey(currentState.roomSnapshot);
             const nextRoundKey = activeRoundKey(parsedMessage.snapshot);
@@ -615,7 +659,7 @@ export function useRoomSocket({
       socketRef.current?.close();
       socketRef.current = null;
     };
-  }, [maxRetries, roomCode, sendChatMessage, sendDrawStroke, ticketEndpoint]);
+  }, [maxRetries, principalId, roomCode, strokeStore, ticketEndpoint]);
 
   return {
     ...state,
@@ -625,6 +669,7 @@ export function useRoomSocket({
     reconnect,
     sendChatMessage,
     sendDrawStroke,
+    strokeStore,
   };
 }
 

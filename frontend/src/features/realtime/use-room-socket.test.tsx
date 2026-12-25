@@ -501,9 +501,10 @@ describe("useRoomSocket connection lifecycle", () => {
     });
   }
 
-  async function renderRoom() {
+  async function renderRoom({ principalId }: { principalId?: string } = {}) {
     const rendered = renderHook(
-      ({ roomCode }) => useRoomSocket({ roomCode: roomCode as RoomCode }),
+      ({ roomCode }) =>
+        useRoomSocket({ principalId, roomCode: roomCode as RoomCode }),
       { initialProps: { roomCode: "ROOM01" } },
     );
     await advance(0);
@@ -768,6 +769,38 @@ describe("useRoomSocket connection lifecycle", () => {
 
       expect(result.current.drawStrokes).toEqual([]);
       expect(result.current.canvasRevision).toBe(0);
+    });
+
+    it("keeps the drawing out of React state", async () => {
+      const { result } = await renderRoom();
+      emit("message", snapshotMessage(1));
+      emit("message", { data: createDrawStrokeMessage(stroke) });
+
+      expect(result.current.strokeStore.getStrokes()).toEqual([stroke]);
+
+      emit("message", canvasMessage(1, [redStroke, redStroke]));
+      expect(result.current.strokeStore.getStrokes()).toEqual([
+        redStroke,
+        redStroke,
+      ]);
+
+      emit("message", canvasMessage(2, [redStroke]));
+      emit("message", snapshotMessage(2));
+      expect(result.current.strokeStore.getStrokes()).toEqual([redStroke]);
+
+      emit("message", canvasMessage(1, [stroke, stroke]));
+      expect(result.current.strokeStore.getStrokes()).toEqual([redStroke]);
+
+      emit("message", snapshotMessage(3));
+      expect(result.current.strokeStore.getStrokes()).toEqual([]);
+    });
+
+    it("ignores the drawer's own strokes when the server echoes them", async () => {
+      const { result } = await renderRoom({ principalId: hostId });
+      emit("message", snapshotMessage(1));
+      emit("message", { data: createDrawStrokeMessage(stroke) });
+
+      expect(result.current.strokeStore.getStrokes()).toEqual([]);
     });
   });
 });
