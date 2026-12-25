@@ -498,6 +498,8 @@ func (r *Room) endRound() {
 
 	r.mu.Lock()
 	drawer := r.currentDrawer
+	gameID := r.gameID
+	roundNumber := r.currentRoundNo
 	r.mu.Unlock()
 
 	r.scoresMu.Lock()
@@ -527,9 +529,11 @@ func (r *Room) endRound() {
 	defer cancel()
 
 	err := r.gameLifecycle.EndRound(ctx, RoundEndRequest{
-		RoomCode: r.roomCode,
-		EndedAt:  time.Now(),
-		Scores:   scores,
+		GameID:      gameID,
+		RoomCode:    r.roomCode,
+		RoundNumber: roundNumber,
+		EndedAt:     time.Now(),
+		Scores:      scores,
 	})
 	if err != nil {
 		fmt.Printf("failed to end round in room %s: %v\n", r.roomCode, err)
@@ -568,6 +572,7 @@ func (r *Room) startRound() {
 		r.mu.Unlock()
 		return
 	}
+	gameID := r.gameID
 	roundNumber := r.currentRoundNo + 1
 	players := make([]*Player, 0, len(r.players))
 	drawerCandidates := make([]*Player, 0, len(r.players))
@@ -592,6 +597,7 @@ func (r *Room) startRound() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	result, err := r.gameLifecycle.StartRound(ctx, RoundStartRequest{
+		GameID:          gameID,
 		RoomCode:        r.roomCode,
 		RoundNumber:     roundNumber,
 		Drawer:          drawer.Principal,

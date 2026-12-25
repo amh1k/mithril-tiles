@@ -133,28 +133,15 @@ func (m *GameRoundModel) GetByGameAndRoundNumber(
 	return gameRound, nil
 }
 
-func (m *GameRoundModel) CompleteActiveForRoom(
+// GetForUpdateWithTx locks and returns one round of a game.
+func (m *GameRoundModel) GetForUpdateWithTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	roomCode string,
-	endedAt time.Time,
+	gameID uuid.UUID,
+	roundNumber int,
 ) (*GameRound, error) {
-	query := `
-	UPDATE game_rounds
-	SET status = 'completed',
-		ended_at = $1
-	WHERE id = (
-		SELECT gr.id
-		FROM game_rounds AS gr
-		INNER JOIN games AS g ON g.id = gr.game_id
-		WHERE g.room_code = $2
-			AND g.status = 'started'
-			AND gr.status = 'started'
-		ORDER BY gr.started_at DESC
-		LIMIT 1
-		FOR UPDATE
-	)
-	RETURNING
+	const query = `
+	SELECT
 		id,
 		game_id,
 		round_number,
@@ -164,10 +151,13 @@ func (m *GameRoundModel) CompleteActiveForRoom(
 		status,
 		duration_seconds,
 		started_at,
-		ended_at`
+		ended_at
+	FROM game_rounds
+	WHERE game_id = $1 AND round_number = $2
+	FOR UPDATE`
 
 	gameRound := &GameRound{}
-	err := tx.QueryRow(ctx, query, endedAt, roomCode).Scan(
+	err := tx.QueryRow(ctx, query, gameID, roundNumber).Scan(
 		&gameRound.ID,
 		&gameRound.GameID,
 		&gameRound.RoundNumber,
@@ -187,6 +177,41 @@ func (m *GameRoundModel) CompleteActiveForRoom(
 	}
 
 	return gameRound, nil
+}
+
+func (m *GameRoundModel) CompleteWithTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	roundID uuid.UUID,
+	endedAt time.Time,
+) error {
+	const query = `
+	UPDATE game_rounds
+	SET status = 'completed',
+		ended_at = GREATEST($1, started_at)
+	WHERE id = $2
+		AND status = 'started'`
+
+	_, err := tx.Exec(ctx, query, endedAt, roundID)
+	return err
+}
+
+// AbandonActiveForGameWithTx closes the round in progress, if there is one.
+func (m *GameRoundModel) AbandonActiveForGameWithTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	gameID uuid.UUID,
+	endedAt time.Time,
+) error {
+	const query = `
+	UPDATE game_rounds
+	SET status = 'abandoned',
+		ended_at = GREATEST($1, started_at)
+	WHERE game_id = $2
+		AND status = 'started'`
+
+	_, err := tx.Exec(ctx, query, endedAt, gameID)
+	return err
 }
 
 func (m *GameRoundModel) Insert(gameRound *GameRound) (*GameRound, error) {

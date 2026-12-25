@@ -145,47 +145,22 @@ func (m *GameModel) CompleteWithTx(
 	return game, nil
 }
 
-func (m *GameModel) GetActiveForRoomWithTx(
+// AbandonWithTx closes a started game that cannot be completed.
+func (m *GameModel) AbandonWithTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	roomCode string,
-) (*Game, error) {
-	query := `
-	SELECT
-		id,
-		room_code,
-		host_participant_id,
-		word_pack_id,
-		status,
-		settings_snapshot,
-		started_at,
-		ended_at,
-		created_at
-	FROM games
-	WHERE room_code = $1 AND status = 'started'
-	ORDER BY started_at DESC
-	LIMIT 1`
+	gameID uuid.UUID,
+	endedAt time.Time,
+) error {
+	const query = `
+	UPDATE games
+	SET status = 'abandoned',
+		ended_at = GREATEST($1, started_at)
+	WHERE id = $2
+		AND status = 'started'`
 
-	game := &Game{}
-	err := tx.QueryRow(ctx, query, roomCode).Scan(
-		&game.ID,
-		&game.RoomCode,
-		&game.HostParticipantID,
-		&game.WordPackID,
-		&game.Status,
-		&game.SettingsSnapshot,
-		&game.StartedAt,
-		&game.EndedAt,
-		&game.CreatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrRecordNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	return game, nil
+	_, err := tx.Exec(ctx, query, endedAt, gameID)
+	return err
 }
 
 func (m *GameModel) InsertWithTx(

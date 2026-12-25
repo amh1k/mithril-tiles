@@ -32,7 +32,10 @@ type GamePersistenceResult struct {
 	Word         string
 }
 
+// RoundStartRequest is safe to repeat: a round that was already started is
+// returned as saved.
 type RoundStartRequest struct {
+	GameID          uuid.UUID
 	RoomCode        string
 	RoundNumber     int
 	Drawer          data.Principal
@@ -50,10 +53,14 @@ type PlayerRoundScore struct {
 	Points    int
 }
 
+// RoundEndRequest is safe to repeat: ending a completed round succeeds without
+// saving its scores again.
 type RoundEndRequest struct {
-	RoomCode string
-	EndedAt  time.Time
-	Scores   []PlayerRoundScore
+	GameID      uuid.UUID
+	RoomCode    string
+	RoundNumber int
+	EndedAt     time.Time
+	Scores      []PlayerRoundScore
 }
 
 type PlayerFinalScore struct {
