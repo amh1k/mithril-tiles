@@ -25,6 +25,16 @@ const backendUnavailableError: FrontendApiError = {
   message: "The game service is temporarily unavailable.",
 };
 
+// Starting writes the game, its players and the first round, which can take
+// longer than an ordinary request.
+const START_TIMEOUT_MS = 15_000;
+const startTimedOutError: FrontendApiError = {
+  status: 504,
+  code: "server_error",
+  message:
+    "Starting the game took too long. Wait a moment to see whether it begins, then try again.",
+};
+
 type RouteContext = {
   params: Promise<{
     roomCode: string;
@@ -90,12 +100,20 @@ export async function POST(
           word_pack_id: parsedRequest.data.word_pack_id,
         },
         method: "POST",
+        timeoutMs: START_TIMEOUT_MS,
       },
     );
-  } catch {
-    return frontendApiErrorResponse(backendUnavailableError);
+  } catch (error) {
+    return frontendApiErrorResponse(
+      error instanceof Error && error.name === "TimeoutError"
+        ? startTimedOutError
+        : backendUnavailableError,
+    );
   }
 
+  if (backendResponse.status === 504) {
+    return frontendApiErrorResponse(startTimedOutError);
+  }
   if (!backendResponse.ok) {
     return frontendApiErrorResponse(
       await normalizeBackendError(backendResponse),
