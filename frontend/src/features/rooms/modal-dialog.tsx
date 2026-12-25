@@ -3,10 +3,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useRef, type ReactNode } from "react";
 
-import { cn } from "@/lib/utils";
-
 type ModalDialogProps = {
-  backdropClassName?: string;
   children: ReactNode;
   className?: string;
 };
@@ -17,9 +14,8 @@ type ModalDialogProps = {
  * Its content needs a `Dialog.Title`, which names it for screen readers.
  */
 export function ModalDialog({
-  backdropClassName,
   children,
-  className,
+  className = "rm-ending",
 }: ModalDialogProps) {
   const popupRef = useRef<HTMLDivElement | null>(null);
 
@@ -33,19 +29,10 @@ export function ModalDialog({
   return (
     <Dialog.Root disablePointerDismissal open>
       <Dialog.Portal>
-        <Dialog.Backdrop
-          className={cn(
-            "fixed inset-0 z-50 bg-background/85 backdrop-blur-sm animate-in fade-in duration-300",
-            backdropClassName,
-          )}
-        />
-        <Dialog.Viewport className="fixed inset-0 z-50 flex items-center justify-center px-4 py-6">
+        <Dialog.Viewport className="rm-stage">
           <Dialog.Popup
             ref={popupRef}
-            className={cn(
-              "panel-enter w-full max-w-md rounded-3xl border bg-card p-6 text-center shadow-2xl outline-none",
-              className,
-            )}
+            className={className}
             initialFocus={popupRef}
           >
             {children}
