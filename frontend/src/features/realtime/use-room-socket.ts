@@ -64,6 +64,7 @@ type RoomSocketResult = RoomSocketState & {
 };
 
 export type RoomChatMessage = {
+  /** Increases with every message and guess result, in order of arrival. */
   id: number;
   text: string;
 };
@@ -172,7 +173,6 @@ export function useRoomSocket({
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<(() => void) | null>(null);
   const nextMessageIdRef = useRef(1);
-  const nextGuessResultIdRef = useRef(1);
   const ticketEndpoint = useMemo(
     () => `/api/rooms/${encodeURIComponent(roomCode)}/ticket`,
     [roomCode],
@@ -373,7 +373,7 @@ export function useRoomSocket({
           setState((currentState) => ({
             ...currentState,
             guessResults: appendBoundedGuessResult(currentState.guessResults, {
-              id: nextGuessResultIdRef.current++,
+              id: nextMessageIdRef.current++,
               result: parsedMessage.guessResult,
             }),
           }));
