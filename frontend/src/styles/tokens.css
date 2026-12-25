@@ -22,18 +22,8 @@
   --body: var(--font-alegreya-sans), "Segoe UI", sans-serif;
   --t-small: 15px;
   --t-body: 18px;
-  --t-lead: 21px;
-  --t-h3: 28px;
   --t-h2: 38px;
-  --t-h1: clamp(40px, 4.4vw, 60px);
 
-  --s1: 4px;
-  --s2: 8px;
-  --s3: 12px;
-  --s4: 16px;
-  --s5: 24px;
-  --s6: 36px;
-  --s7: 56px;
   --control: 48px; /* standard control height; 44px is the floor on touch */
 
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -42,7 +32,6 @@
   --ease-settle: cubic-bezier(0.2, 1.25, 0.35, 1); /* small overshoot: stamps, shields */
   --fast: 140ms;
   --mid: 280ms;
-  --slow: 560ms;
 
   --lift:
     0 2px 0 rgba(13, 23, 51, 0.5),
@@ -89,22 +78,12 @@
   box-shadow: var(--lift);
 }
 
-.panel--ruled::before {
-  content: "";
-  position: absolute;
-  inset: 6px;
-  border: 1px solid var(--gold);
-  opacity: 0.6;
-  border-radius: 1px;
-  pointer-events: none;
-}
-
 /* Buttons */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--s2);
+  gap: 8px;
   min-height: var(--control);
   padding: 0 20px;
   border: 0;

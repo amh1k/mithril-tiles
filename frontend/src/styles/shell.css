@@ -213,10 +213,6 @@
   gap: clamp(14px, 2.2vh, 20px);
 }
 
-.stack--tight {
-  gap: 0;
-}
-
 .join-row {
   display: grid;
   grid-template-columns: 1fr auto;
