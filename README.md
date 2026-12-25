@@ -259,7 +259,7 @@ Restarting the API ends all running games, so deploy it at a quiet time.
 
 ### Room limits
 
-A server holds at most 1000 open rooms. To change that, override the container command and add the flag `-max-rooms`. One person can have at most 5 open rooms that they created. These limits protect the memory of the server, not its availability: guest access is open to everyone, so somebody with about 200 guest sessions can fill the server for a while. Rooms close by themselves: a lobby after 60 seconds without people, and a finished game after 60 seconds.
+A server holds at most 1000 open rooms. To change that, override the container command and add the flag `-max-rooms`. One person can have at most 5 open rooms that they created. These limits protect the memory of the server. They do not guarantee that a room is always free. Rooms close by themselves: a lobby after 60 seconds without people, and a finished game after 60 seconds.
 
 ### Stopping and restarting
 
