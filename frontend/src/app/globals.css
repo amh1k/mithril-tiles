@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "../styles/tokens.css" layer(components);
 @import "../styles/shell.css" layer(components);
+@import "../styles/admin.css" layer(components);
 @import "../styles/room.css" layer(components);
 
 @custom-variant dark (&:is(.dark *));
