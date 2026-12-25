@@ -718,4 +718,56 @@ describe("useRoomSocket connection lifecycle", () => {
     expect(result.current.hasReceivedSnapshot).toBe(false);
     expect(latestSocket().url).toContain("ROOM02");
   });
+
+  describe("canvas_state", () => {
+    function canvasMessage(roundNumber: number, strokes: DrawStroke[]) {
+      return {
+        data: JSON.stringify({
+          type: "canvas_state",
+          data: { round_number: roundNumber, strokes },
+        }),
+      };
+    }
+    const redStroke = { ...stroke, color: "#ef4444" };
+
+    it("replaces the strokes and signals a redraw", async () => {
+      const { result } = await renderRoom();
+      emit("message", snapshotMessage(1));
+      emit("message", { data: createDrawStrokeMessage(stroke) });
+      const before = result.current;
+
+      emit("message", canvasMessage(1, [redStroke, redStroke]));
+
+      expect(result.current.drawStrokes.map((item) => item.stroke)).toEqual([
+        redStroke,
+        redStroke,
+      ]);
+      expect(result.current.canvasRevision).toBe(before.canvasRevision + 1);
+      const ids = [...before.drawStrokes, ...result.current.drawStrokes].map(
+        (item) => item.id,
+      );
+      expect(new Set(ids).size).toBe(3);
+    });
+
+    it("survives a snapshot of the same round that arrives later", async () => {
+      const { result } = await renderRoom();
+
+      emit("message", canvasMessage(2, [redStroke]));
+      emit("message", snapshotMessage(2));
+      expect(result.current.drawStrokes).toHaveLength(1);
+
+      emit("message", snapshotMessage(3));
+      expect(result.current.drawStrokes).toEqual([]);
+    });
+
+    it("ignores the canvas of an earlier round", async () => {
+      const { result } = await renderRoom();
+      emit("message", snapshotMessage(2));
+
+      emit("message", canvasMessage(1, [redStroke]));
+
+      expect(result.current.drawStrokes).toEqual([]);
+      expect(result.current.canvasRevision).toBe(0);
+    });
+  });
 });

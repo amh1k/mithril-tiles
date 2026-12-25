@@ -985,7 +985,7 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
                 shouldSendDrawStrokes ? socket.sendDrawStroke : undefined
               }
               remoteStrokes={socket.drawStrokes}
-              resetKey={canvasResetKey}
+              resetKey={`${canvasResetKey}:${socket.canvasRevision}`}
             />
           </CardContent>
         </Card>

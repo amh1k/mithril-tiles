@@ -165,6 +165,34 @@ describe("DrawingCanvas", () => {
     expect(canvasContext.stroke).toHaveBeenCalled();
   });
 
+  it("clears and redraws the current remote strokes after a reset", () => {
+    const remoteStrokes = [
+      {
+        id: 1,
+        stroke: {
+          brush_size: 0.01,
+          color: "#111827",
+          from_x: 0,
+          from_y: 0,
+          to_x: 1,
+          to_y: 1,
+        },
+      },
+    ];
+    const { rerender } = render(
+      <DrawingCanvas remoteStrokes={remoteStrokes} resetKey="round-1:0" />,
+    );
+    canvasContext.clearRect.mockClear();
+    canvasContext.stroke.mockClear();
+
+    rerender(
+      <DrawingCanvas remoteStrokes={remoteStrokes} resetKey="round-1:1" />,
+    );
+
+    expect(canvasContext.clearRect).toHaveBeenCalledOnce();
+    expect(canvasContext.stroke).toHaveBeenCalledOnce();
+  });
+
   it("draws with the selected color", async () => {
     const user = userEvent.setup();
     render(<DrawingCanvas color="#ef4444" />);

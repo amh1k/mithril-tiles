@@ -171,7 +171,8 @@ export function DrawingCanvas({
       strokesRef.current.push(stroke);
       renderStroke(stroke);
     }
-  }, [remoteStrokes]);
+    // A reset clears the canvas, so strokes that are still current are redrawn.
+  }, [remoteStrokes, resetKey]);
 
   return (
     <div
