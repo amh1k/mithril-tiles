@@ -15,6 +15,7 @@ import (
 	"mithrilTiles.abdulmoiz.net/internal/data"
 	"mithrilTiles.abdulmoiz.net/internal/realtime"
 )
+
 func GetAuthenticatedGuest(server *httptest.Server, no int) (*string, error) {
 	playerName := fmt.Sprintf("player%d", no)
 	body := map[string]any{
@@ -81,7 +82,12 @@ func waitForPlayerMessage(t *testing.T, player *realtime.TestPlayer, expected st
 
 func TestChat(t *testing.T) {
 	app, server := NewTestApplicationE2E(t)
-	fmt.Println(server.URL)
+	app.roomManager.SetRoomSettings(realtime.RoomSettings{
+		RoundDuration:   3 * time.Second,
+		InterRoundPause: 100 * time.Millisecond,
+		// A guess before the first hint earns 5 points, after it 3.
+		HintTimes: []time.Duration{time.Second, time.Hour},
+	})
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/rooms/1234/ws"
 	token1, err := GetAuthenticatedGuest(server, 1)
 	if err != nil {
@@ -230,8 +236,8 @@ func TestChat(t *testing.T) {
 	if gameRound.WordTextSnapshot != word.Text {
 		t.Fatalf("expected word snapshot %q, got %q", word.Text, gameRound.WordTextSnapshot)
 	}
-	if gameRound.DurationSeconds != 5 {
-		t.Fatalf("expected round duration 5, got %d", gameRound.DurationSeconds)
+	if gameRound.DurationSeconds != 3 {
+		t.Fatalf("expected round duration 3, got %d", gameRound.DurationSeconds)
 	}
 	if gameRound.StartedAt.IsZero() {
 		t.Fatal("expected round start time")
@@ -240,19 +246,33 @@ func TestChat(t *testing.T) {
 		t.Fatal("expected active round to have no end time")
 	}
 
-	drawerFound := false
+	// The drawer is random, so the roles are only known now.
+	var firstDrawer, firstGuesser uuid.UUID
+	players := make(map[uuid.UUID]*realtime.TestPlayer, len(input.GameParticipants))
 	for _, participant := range input.GameParticipants {
+		switch participant.DisplayNameSnapshot {
+		case "player1":
+			players[participant.ID] = player1
+		case "player2":
+			players[participant.ID] = player2
+		}
 		if participant.ID == gameRound.DrawerParticipantID {
-			drawerFound = true
-			break
+			firstDrawer = participant.ID
+		} else {
+			firstGuesser = participant.ID
 		}
 	}
-	if !drawerFound {
+	if len(players) != 2 {
+		t.Fatal("expected game participants for player1 and player2")
+	}
+	if firstDrawer == uuid.Nil {
 		t.Fatal("round drawer was not present in game participants")
 	}
 
-	player1.Send <- "/guess apple"
-	waitForPlayerMessage(t, player1, "Correct Guess! Congrats")
+	players[firstDrawer].Send <- "/guess apple"
+	waitForPlayerMessage(t, players[firstDrawer], "You are the drawer!")
+	players[firstGuesser].Send <- "/guess apple"
+	waitForPlayerMessage(t, players[firstGuesser], "Correct Guess! Congrats")
 	waitForPlayerMessage(t, player1, "Round1 has ended")
 
 	completedRound, err := app.models.GameRounds.GetByGameAndRoundNumber(input.Game.ID, 1)
@@ -279,18 +299,8 @@ func TestChat(t *testing.T) {
 	if len(roundScores) != 2 {
 		t.Fatalf("expected 2 round scores, got %d", len(roundScores))
 	}
-	expectedScores := make(map[uuid.UUID]int, len(input.GameParticipants))
-	for _, participant := range input.GameParticipants {
-		switch participant.DisplayNameSnapshot {
-		case "player1":
-			expectedScores[participant.ID] = 1
-		case "player2":
-			expectedScores[participant.ID] = 0
-		}
-	}
-	if len(expectedScores) != 2 {
-		t.Fatal("expected game participants for player1 and player2")
-	}
+	// One correct guess: 5 points for the guesser, 2 for the drawer.
+	expectedScores := map[uuid.UUID]int{firstGuesser: 5, firstDrawer: 2}
 
 	seenScores := make(map[uuid.UUID]bool, len(roundScores))
 	for _, roundScore := range roundScores {
@@ -320,10 +330,13 @@ func TestChat(t *testing.T) {
 	if len(seenScores) != len(expectedScores) {
 		t.Fatal("not all participant scores were persisted")
 	}
-	waitForPlayerMessage(t, player1, "Round2 has started")
-	player1.Send <- "/guess apple"
-	waitForPlayerMessage(t, player1, "Correct Guess! Congrats")
-	waitForPlayerMessage(t, player1, "Round2 has ended")
+	// Roles swap in round 2. The guess comes after the first hint, for 3 points.
+	secondGuesser := players[firstDrawer]
+	waitForPlayerMessage(t, secondGuesser, "Round2 has started")
+	waitForPlayerMessage(t, secondGuesser, `"type":"guesser_word"`)
+	secondGuesser.Send <- "/guess apple"
+	waitForPlayerMessage(t, secondGuesser, "Correct Guess! Congrats")
+	waitForPlayerMessage(t, secondGuesser, "Round2 has ended")
 
 	var (
 		gameStatus string
@@ -371,25 +384,9 @@ func TestChat(t *testing.T) {
 		rank     int
 		isWinner bool
 	}
-	expectedFinalScores := make(
-		map[uuid.UUID]expectedFinalScore,
-		len(input.GameParticipants),
-	)
-	for _, participant := range input.GameParticipants {
-		switch participant.DisplayNameSnapshot {
-		case "player1":
-			expectedFinalScores[participant.ID] = expectedFinalScore{
-				points:   2,
-				rank:     1,
-				isWinner: true,
-			}
-		case "player2":
-			expectedFinalScores[participant.ID] = expectedFinalScore{
-				points:   0,
-				rank:     2,
-				isWinner: false,
-			}
-		}
+	expectedFinalScores := map[uuid.UUID]expectedFinalScore{
+		firstGuesser: {points: 5 + 2, rank: 1, isWinner: true},
+		firstDrawer:  {points: 2 + 3, rank: 2, isWinner: false},
 	}
 
 	for _, finalScore := range finalScores {
