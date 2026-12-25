@@ -528,6 +528,49 @@ describe("RoomShell", () => {
     );
   });
 
+  it("shows a game that a restart interrupted as abandoned", async () => {
+    renderRoomShell({
+      failureReason: "game_interrupted",
+      finalScoresResponse: {
+        json: async () => ({ game_final_scores: [] }),
+        ok: true,
+      },
+      roomSnapshot: activeRoundSnapshot({ drawerId: playerTwoId }),
+      status: "failed",
+    });
+
+    expect(
+      await screen.findByRole("dialog", { name: "Game abandoned" }),
+    ).toHaveTextContent("the server restarted");
+  });
+
+  it("shows the final scores of a game that finished before a restart", async () => {
+    renderRoomShell({
+      failureReason: "game_interrupted",
+      finalScoresResponse: {
+        json: async () => ({
+          game_final_scores: [
+            {
+              created_at: "2026-07-07T00:00:00Z",
+              final_rank: 1,
+              final_score: 120,
+              game_id: "550e8400-e29b-41d4-a716-446655440002",
+              id: "550e8400-e29b-41d4-a716-446655440009",
+              is_winner: true,
+              participant_id: playerTwoId,
+            },
+          ],
+        }),
+        ok: true,
+      },
+      roomSnapshot: activeRoundSnapshot({ drawerId: playerTwoId }),
+      status: "failed",
+    });
+
+    expect(await screen.findByText("Winner")).toBeInTheDocument();
+    expect(screen.queryByText("Game abandoned")).not.toBeInTheDocument();
+  });
+
   it("gives up the seat through the links of the end screen", async () => {
     const user = userEvent.setup();
     const leave = vi.fn();

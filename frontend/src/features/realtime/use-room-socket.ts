@@ -36,6 +36,8 @@ export type RoomSocketFailureReason =
   | "player_quit"
   | "room_closed"
   | "room_unavailable"
+  /** The server restarted during a game, which it then could not go on with. */
+  | "game_interrupted"
   /** A refusal that does not pass within seconds, such as a full server. */
   | "try_later"
   | "unauthorized"
@@ -149,7 +151,7 @@ const TERMINAL_TICKET_STATUSES = new Map<number, RoomSocketFailure>([
     409,
     {
       message:
-        "This room has already completed a game. Return to play to choose another room.",
+        "The game in this room is over. Return to play to choose another room.",
       reason: "room_unavailable",
     },
   ],
@@ -255,6 +257,7 @@ export function useRoomSocket({
     let canvasRoundNumber: number | null = null;
     /** Until when to keep trying. Null unless the server is restarting. */
     let restartDeadline: number | null = null;
+    let gameInterrupted = false;
     strokeStore.replace([]);
 
     async function connect(retryAttempt: number) {
@@ -291,7 +294,11 @@ export function useRoomSocket({
         }
 
         if (error instanceof TerminalTicketError) {
-          stop(error.failure);
+          stop(
+            gameInterrupted && error.failure.reason === "room_unavailable"
+              ? { ...error.failure, reason: "game_interrupted" }
+              : error.failure,
+          );
           return;
         }
 
@@ -415,6 +422,7 @@ export function useRoomSocket({
           clearSnapshotTimer();
           consecutiveFailures = 0;
           restartDeadline = null;
+          gameInterrupted = false;
           const nextKey = activeRoundKey(parsedMessage.snapshot);
           if (
             activeRoundKey(latestSnapshot) !== nextKey &&
@@ -508,6 +516,7 @@ export function useRoomSocket({
 
     function noteRestart() {
       restartDeadline ??= Date.now() + RESTART_WINDOW_MS;
+      gameInterrupted ||= isGameRunning(latestSnapshot);
     }
 
     function clearRetryTimer() {
@@ -785,6 +794,14 @@ function reconnectDelayMs(retryAttempt: number): number {
   // After a restart everyone comes back at once, so the waits differ a lot.
   const jitterMs = Math.floor(Math.random() * (baseDelayMs / 2));
   return baseDelayMs + jitterMs;
+}
+
+function isGameRunning(snapshot: RealtimeRoomSnapshot | null): boolean {
+  return (
+    snapshot !== null &&
+    snapshot.game !== null &&
+    ["starting", "started", "ending"].includes(snapshot.game_state)
+  );
 }
 
 function activeRoundKey(snapshot: RealtimeRoomSnapshot | null): string | null {

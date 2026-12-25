@@ -799,6 +799,40 @@ describe("useRoomSocket connection lifecycle", () => {
 
       expect(result.current.status).toBe("failed");
     });
+
+    it.each([
+      ["a running game", 1, "game_interrupted"],
+      ["the lobby", null, "room_unavailable"],
+    ])(
+      "knows whether it interrupted %s",
+      async (_name, roundNumber, failureReason) => {
+        const { result } = await restartServer(roundNumber);
+        refuseTicket(502, { code: "server_error" });
+        await advance(20_000);
+
+        refuseTicket(409, { code: "conflict" });
+        await advance(8_000);
+
+        expect(result.current).toMatchObject({
+          canReconnect: false,
+          failureReason,
+          status: "failed",
+        });
+      },
+    );
+
+    it("forgets the interrupted game once the room is back", async () => {
+      const { result } = await restartServer(1);
+      await advance(1_000);
+      emit("open");
+      emit("message", snapshotMessage(1));
+
+      refuseTicket(409, { code: "conflict" });
+      emit("close", { code: 1006 });
+      await advance(1_000);
+
+      expect(result.current.failureReason).toBe("room_unavailable");
+    });
   });
 
   it("ignores unknown messages and warns only in development", async () => {

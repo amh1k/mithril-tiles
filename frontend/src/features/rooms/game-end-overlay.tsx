@@ -54,8 +54,8 @@ export function GameEndOverlay({
     <ModalDialog>
       {outcome === "abandoned" ? (
         <EndMessage icon={DoorOpen} title="Game abandoned">
-          The game could not go on, because too few players were left or it could
-          not be saved. There are no final scores.
+          The game could not go on: too few players were left, the server
+          restarted, or the game could not be saved. There are no final scores.
         </EndMessage>
       ) : outcome === "failed" ? (
         <EndMessage icon={CircleAlert} title="Scores not saved">

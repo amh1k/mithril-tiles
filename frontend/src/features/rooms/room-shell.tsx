@@ -103,6 +103,11 @@ function Room({ principal, roomCode }: RoomShellProps) {
   } = useFinalScores(
     outcome === "completed" ? (roomSnapshot.gameId ?? null) : null,
   );
+  // A game that had just finished before the restart still has its scores.
+  const wasInterrupted =
+    socket.failureReason === "game_interrupted" &&
+    finalScoresStatus === "ready" &&
+    finalScores.length === 0;
   const {
     confirmWordPack,
     reload: reloadWordPacks,
@@ -247,7 +252,7 @@ function Room({ principal, roomCode }: RoomShellProps) {
         finalScores={finalScores}
         finalScoresStatus={finalScoresStatus}
         onRetry={retryFinalScores}
-        outcome={outcome}
+        outcome={wasInterrupted ? "abandoned" : outcome}
         players={roomSnapshot.players}
       />
     </main>
@@ -266,6 +271,9 @@ function gameOutcome(
     return outcome;
   }
 
-  const missedTheEnd = failureReason === "room_unavailable" && gameId != null;
+  const missedTheEnd =
+    (failureReason === "room_unavailable" ||
+      failureReason === "game_interrupted") &&
+    gameId != null;
   return gameEndedAt !== null || missedTheEnd ? "completed" : outcome;
 }
