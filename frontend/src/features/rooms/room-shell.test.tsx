@@ -744,6 +744,21 @@ describe("RoomShell", () => {
     expect(screen.queryByLabelText("Your guess")).not.toBeInTheDocument();
   });
 
+  it("lets everyone practice in the lobby without sending anything", async () => {
+    renderRoomShell({ roomSnapshot: lobbySnapshot({ hostId: playerTwoId }) });
+
+    expect(
+      await screen.findByText("Test the canvas while everyone gets ready."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("group", { name: "Drawing tool" }),
+    ).toBeInTheDocument();
+    expect(drawingCanvasMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ disabled: false, onStroke: undefined }),
+      undefined,
+    );
+  });
+
   it.each([
     ["between rounds", { round_state: "idle" }, "connected"],
     ["after the game", { game_state: "abandoned" }, "connected"],
@@ -758,6 +773,9 @@ describe("RoomShell", () => {
     });
 
     expect(await screen.findByTestId("drawing-canvas")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Test the canvas while everyone gets ready."),
+    ).not.toBeInTheDocument();
     expect(drawingCanvasMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ disabled: true, onStroke: undefined }),
       undefined,

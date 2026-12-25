@@ -753,6 +753,17 @@ describe("useRoomSocket connection lifecycle", () => {
       expect(result.current.strokeStore.getStrokes()).toEqual([]);
     });
 
+    it("clears lobby practice when the first round starts", async () => {
+      const { result } = await renderRoom({ principalId: hostId });
+      emit("message", snapshotMessage());
+      result.current.strokeStore.append(stroke);
+      emit("message", snapshotMessage());
+      expect(result.current.strokeStore.getStrokes()).toEqual([stroke]);
+
+      emit("message", snapshotMessage(1));
+      expect(result.current.strokeStore.getStrokes()).toEqual([]);
+    });
+
     it("ignores the canvas of an earlier round", async () => {
       const { result } = await renderRoom();
       emit("message", snapshotMessage(2));

@@ -45,6 +45,8 @@ export function CanvasPanel({
   const [brushSize, setBrushSize] = useState(BRUSH_SIZES[1].value);
   const isErasing = drawingColor === ERASER_COLOR;
   const isActiveRound = roomSnapshot.phase === "active_round";
+  // Practice stays on this screen, and the first round clears it.
+  const isPracticing = roomSnapshot.phase === "lobby";
 
   return (
     <Card
@@ -83,7 +85,11 @@ export function CanvasPanel({
                 ? isCurrentPlayerDrawer
                   ? "Draw clearly—the room is watching in real time."
                   : "Watch the drawing and enter your guess in the chat panel."
-                : "The canvas opens when a round starts."}
+                : isPracticing
+                  ? "Test the canvas while everyone gets ready."
+                  : roomSnapshot.phase === "ended"
+                    ? "The game is over."
+                    : "The canvas opens when the next round starts."}
             </CardDescription>
             <div className="mt-3 flex min-w-0 flex-wrap gap-2">
               {guesserWord !== null && <MaskedWordDisplay word={guesserWord} />}
@@ -95,7 +101,7 @@ export function CanvasPanel({
             </div>
           </div>
 
-          {isActiveRound && isCurrentPlayerDrawer && (
+          {(isPracticing || (isActiveRound && isCurrentPlayerDrawer)) && (
             <DrawingTools
               brushSize={brushSize}
               drawingColor={drawingColor}
@@ -109,7 +115,7 @@ export function CanvasPanel({
         <DrawingCanvas
           brushSize={brushSize}
           color={drawingColor}
-          disabled={!canDraw}
+          disabled={!canDraw && !isPracticing}
           isErasing={isErasing}
           onStroke={canDraw ? onStroke : undefined}
           strokeStore={strokeStore}

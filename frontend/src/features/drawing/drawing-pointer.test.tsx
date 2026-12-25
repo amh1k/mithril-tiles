@@ -2,6 +2,7 @@ import { createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DrawingCanvas } from "@/features/drawing/drawing-canvas";
+import { createStrokeStore } from "@/features/drawing/stroke-store";
 import type { DrawStroke } from "@/features/realtime/protocol";
 import {
   BRUSH_SIZES,
@@ -169,6 +170,35 @@ describe("drawing with a pointer", () => {
 
     expect(strokes).toHaveLength(0);
   });
+
+  it.each([true, false])(
+    "does not carry a practice stroke into a round (disabled: %s)",
+    (disabled) => {
+      const strokeStore = createStrokeStore();
+      const onStroke = vi.fn();
+      const { rerender } = render(<DrawingCanvas strokeStore={strokeStore} />);
+      pointer("pointerDown", 0, 0);
+      nextFrame();
+      pointer("pointerMove", 40, 0);
+      expect(strokeStore.getStrokes()).toHaveLength(1);
+
+      strokeStore.replace([]);
+      rerender(
+        <DrawingCanvas
+          disabled={disabled}
+          onStroke={onStroke}
+          strokeStore={strokeStore}
+        />,
+      );
+      nextFrame();
+      pointer("pointerMove", 80, 0);
+      nextFrame();
+      pointer("pointerUp", 120, 0);
+
+      expect(strokeStore.getStrokes()).toEqual([]);
+      expect(onStroke).not.toHaveBeenCalled();
+    },
+  );
 
   it("maps the pointer correctly on dense screens and after resizing", () => {
     vi.stubGlobal("devicePixelRatio", 2);
