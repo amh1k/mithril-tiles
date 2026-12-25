@@ -75,14 +75,6 @@ func (r *Room) sendUserList(player *Player) {
 	player.send(list)
 }
 
-func (r *Room) handleDirectMessage(dm DirectMessage) {
-	if dm.toClient.send(dm.message) {
-		dm.toClient.Mu.Lock()
-		dm.toClient.MessagesSent++
-		dm.toClient.Mu.Unlock()
-	}
-}
-
 // sendDrawerWordLocked tells the drawer, and nobody else, what to draw.
 func (r *Room) sendDrawerWordLocked() {
 	payload := struct {
@@ -177,20 +169,6 @@ func playerAvatarURL(principal data.Principal) *string {
 	default:
 		return nil
 	}
-}
-
-func (r *Room) findPlayerByUsername(username string) (*Player, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, player := range r.connectedPlayersLocked() {
-		if player.name() == username {
-			return player, nil
-		}
-
-	}
-	err := fmt.Errorf("Username not found")
-	return nil, err
-
 }
 
 func (player *Player) markActive() {

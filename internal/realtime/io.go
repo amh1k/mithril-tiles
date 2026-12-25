@@ -55,7 +55,7 @@ func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, c
 		}
 		conn.Close(status, reason)
 	}()
-	username := principal.DisplayName()
+	username := player.name()
 
 	if err := player.write(connectionCtx, buildWelcomeMessage(username), room.settings.WriteTimeout); err != nil {
 		return
@@ -150,8 +150,7 @@ func (p *Player) write(ctx context.Context, message string, timeout time.Duratio
 }
 
 func buildWelcomeMessage(username string) string {
-	msg := fmt.Sprintf("Welcome, %s!\n", username)
-	return msg
+	return fmt.Sprintf("Welcome, %s!\n", username)
 }
 
 func readMessages(player *Player, room *Room, username string, ctx context.Context) (err error) {
@@ -161,10 +160,16 @@ func readMessages(player *Player, room *Room, username string, ctx context.Conte
 		}
 	}()
 
+	player.Conn.SetReadLimit(maxIncomingBytes)
+	limits := newMessageLimits()
 	for {
 		_, data, err := player.Conn.Read(ctx)
 		if err != nil {
 			return err
+		}
+		if !limits.total.Allow() {
+			player.closeWith(websocket.StatusPolicyViolation, "too many messages")
+			return errFlooding
 		}
 		if player.replaced.Load() {
 			return errSessionReplaced
@@ -180,9 +185,8 @@ func readMessages(player *Player, room *Room, username string, ctx context.Conte
 				continue
 			}
 			player.markActive()
-			message = strings.TrimSpace(message)
-
-			if message == "" {
+			message = cleanText(message)
+			if message == "" || !player.acceptChat(limits, message) {
 				continue
 			}
 			player.Mu.Lock()
@@ -194,26 +198,25 @@ func readMessages(player *Player, room *Room, username string, ctx context.Conte
 				}
 				continue
 			}
-			formatted := fmt.Sprintf("[%s]: %s\n", username, message)
-			if err := deliver(ctx, room, room.broadcast, formatted); err != nil {
+			if err := deliver(ctx, room, room.chat, ChatMessage{from: player, text: message}); err != nil {
 				return err
 			}
 
 		case "draw_stroke":
 			var stroke DrawStroke
-			if err := json.Unmarshal(event.Data, &stroke); err != nil {
+			if !limits.strokes.Allow() || json.Unmarshal(event.Data, &stroke) != nil || !stroke.valid() {
 				continue
 			}
 			player.markActive()
 			room.mu.Lock()
-			roundActive := room.RoundState == RoundStateStarted
+			mayDraw := room.RoundState == RoundStateStarted && samePlayer(room.currentDrawer, player)
 			room.mu.Unlock()
-			if !roundActive {
+			if !mayDraw {
 				continue
 			}
 
 			stroke.ActorID = player.Principal.ID()
-			stroke.From = player.Principal.DisplayName()
+			stroke.From = player.name()
 			stroke.RoomCode = room.roomCode
 			if err := deliver(ctx, room, room.drawStroke, stroke); err != nil {
 				return err
@@ -244,90 +247,4 @@ func writeMessages(ctx context.Context, player *Player, room *Room) (err error) 
 			}
 		}
 	}
-}
-
-// handleCommand returns an error if the connection should end.
-func handleCommand(ctx context.Context, player *Player, room *Room, command string) error {
-	parts := strings.Fields(command)
-	if len(parts) == 0 {
-		return nil
-	}
-
-	switch parts[0] {
-	case "/players":
-		return deliver(ctx, room, room.listPlayers, player)
-
-	case "/stats":
-		player.Mu.Lock()
-		stats := fmt.Sprintf("Your Stats:\n")
-		stats += fmt.Sprintf("  Messages sent: %d\n", player.MessagesSent)
-		stats += fmt.Sprintf("  Messages received: %d\n", player.MessagesRecv)
-		stats += fmt.Sprintf("  Last active: %s ago\n",
-			time.Since(player.LastActive).Round(time.Second))
-		player.Mu.Unlock()
-
-		player.send(stats)
-
-	case "/msg":
-		if len(parts) < 3 {
-			player.send("Usage: /msg <username> <message>\n")
-			return nil
-		}
-
-		targetUsername := parts[1]
-		messageText := strings.Join(parts[2:], " ")
-
-		targetplayer, err := room.findPlayerByUsername(targetUsername)
-		if err != nil {
-			player.send(fmt.Sprintf("User '%s' not found\n", targetUsername))
-			return nil
-		}
-
-		privateMsg := fmt.Sprintf("[From %s]: %s\n", player.Principal.DisplayName(), messageText)
-		if targetplayer.send(privateMsg) {
-			player.send(fmt.Sprintf("Message sent to %s\n", targetUsername))
-		}
-
-	case "/history":
-		count := 20
-		if len(parts) > 1 {
-			if _, err := fmt.Sscanf(parts[1], "%d", &count); err != nil {
-				player.send("Usage: /history [count]\n")
-				return nil
-			}
-		}
-		if count > 100 {
-			count = 100
-		}
-		room.sendHistory(player, count)
-
-	case "/quit":
-		// Written directly, because the queue is not flushed before closing.
-		_ = player.write(ctx, "Goodbye!\n", room.settings.WriteTimeout)
-		player.quit.Store(true)
-		player.unregister(room)
-		player.closeWith(closePlayerQuit, "player quit")
-		return errPlayerQuit
-
-	case "/guess":
-		if len(parts) < 2 {
-			player.send("Usage: /guess <word>\n")
-			return nil
-		}
-		room.mu.Lock()
-		gameID := room.gameID
-		roundNo := room.currentRoundNo
-		room.mu.Unlock()
-		if err := room.SubmitGuess(ctx, SubmitGuessCommand{
-			ParticipantID: player.Principal.ID(),
-			Text:          strings.Join(parts[1:], " "),
-			GameID:        gameID,
-			RoundNo:       roundNo,
-		}); err != nil {
-			player.send("Unable to submit guess")
-		}
-	default:
-		player.send(fmt.Sprintf("Unknown: %s\n", parts[0]))
-	}
-	return nil
 }

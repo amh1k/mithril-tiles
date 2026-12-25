@@ -154,8 +154,9 @@ type Room struct {
 
 	join           chan joinRequest
 	leave          chan *Player
-	graceExpired   chan *Player // held seat was not reclaimed in time
-	broadcast      chan string
+	graceExpired   chan *Player     // held seat was not reclaimed in time
+	broadcast      chan string      // system messages
+	chat           chan ChatMessage // messages of players
 	listPlayers    chan *Player
 	startGame      chan gameStartCommand
 	directMessage  chan DirectMessage
@@ -257,6 +258,7 @@ func buildRoom(
 		leave:           make(chan *Player),
 		graceExpired:    make(chan *Player),
 		broadcast:       make(chan string),
+		chat:            make(chan ChatMessage),
 		listPlayers:     make(chan *Player),
 		startGame:       make(chan gameStartCommand),
 		directMessage:   make(chan DirectMessage),
@@ -308,6 +310,9 @@ func (r *Room) Run() {
 
 		case message := <-r.broadcast:
 			r.handleBroadcast(message)
+
+		case chat := <-r.chat:
+			r.handleChat(chat)
 
 		case player := <-r.listPlayers:
 			r.sendUserList(player)

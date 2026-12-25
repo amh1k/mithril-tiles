@@ -10,7 +10,14 @@ type Message struct {
 	Channel   string    `json:"channel"` // "global" or "private:username"
 }
 
+// ChatMessage and DirectMessage carry text from a player to the room loop, which
+// decides who may read it.
+type ChatMessage struct {
+	from *Player
+	text string
+}
+
 type DirectMessage struct {
-	toClient *Player
-	message  string
+	from *Player
+	text string // recipient and message, see handleDirectMessage
 }
