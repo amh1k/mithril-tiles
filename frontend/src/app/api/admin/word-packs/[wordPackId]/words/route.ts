@@ -11,6 +11,7 @@ import {
   normalizeBackendError,
   normalizeValidationError,
 } from "@/lib/api/errors";
+import { readJsonBody } from "@/lib/api/json-body";
 import {
   hasJsonContentType,
   hasTrustedMutationOrigin,
@@ -38,16 +39,18 @@ export async function POST(
     return errorResponse(404, "not_found", "The requested word pack was not found.");
   }
 
-  const parsedRequest = wordMutationSchema.safeParse(
-    await request.json().catch(() => undefined),
-  );
-  if (!parsedRequest.success) {
-    return frontendApiErrorResponse(normalizeValidationError(parsedRequest.error));
-  }
-
   const token = await getSessionToken();
   if (!token) {
     return errorResponse(401, "unauthorized", "Authentication is required.");
+  }
+
+  const requestBody = await readJsonBody(request);
+  if (!requestBody.ok) {
+    return frontendApiErrorResponse(requestBody.error);
+  }
+  const parsedRequest = wordMutationSchema.safeParse(requestBody.value);
+  if (!parsedRequest.success) {
+    return frontendApiErrorResponse(normalizeValidationError(parsedRequest.error));
   }
 
   const session = await lookupSession(token);
