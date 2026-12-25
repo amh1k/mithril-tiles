@@ -354,28 +354,28 @@ func (r *Room) handleAddBot(addBotCommand AddBotCommand) {
 	r.mu.Lock()
 	if r.HostPlayer == nil || addBotCommand.RequestedBy != r.HostPlayer.Principal.ID() {
 		r.mu.Unlock()
-		addBotCommand.Result <- fmt.Errorf("only host can add bots")
+		addBotCommand.Result <- ErrOnlyHostCanManageBots
 		return
 	}
 	if r.gameState != GameStateIdle {
 		r.mu.Unlock()
-		addBotCommand.Result <- fmt.Errorf("bots can only be added while the game is idle")
+		addBotCommand.Result <- ErrBotsLocked
 		return
 	}
 	if !addBotCommand.Profile.IsActive {
 		r.mu.Unlock()
-		addBotCommand.Result <- fmt.Errorf("bot profile is inactive")
+		addBotCommand.Result <- ErrBotUnavailable
 		return
 	}
 	for existingPlayer := range r.players {
 		if existingPlayer.Type == botPlayer && existingPlayer.Principal.ID() == addBotCommand.Profile.ID {
 			r.mu.Unlock()
-			addBotCommand.Result <- fmt.Errorf("bot profile is already in the room")
+			addBotCommand.Result <- ErrBotAlreadyInRoom
 			return
 		}
 		if nameKey(existingPlayer.name()) == nameKey(addBotCommand.Profile.Name) {
 			r.mu.Unlock()
-			addBotCommand.Result <- fmt.Errorf("display name is already in use")
+			addBotCommand.Result <- ErrNameInUse
 			return
 		}
 	}
@@ -403,12 +403,12 @@ func (r *Room) handleRemoveBot(removeBotCommand RemoveBotCommand) {
 	r.mu.Lock()
 	if r.HostPlayer == nil || removeBotCommand.RequestedBy != r.HostPlayer.Principal.ID() {
 		r.mu.Unlock()
-		removeBotCommand.Result <- fmt.Errorf("only host can remove bots")
+		removeBotCommand.Result <- ErrOnlyHostCanManageBots
 		return
 	}
 	if r.gameState != GameStateIdle {
 		r.mu.Unlock()
-		removeBotCommand.Result <- fmt.Errorf("bots can only be removed while the game is idle")
+		removeBotCommand.Result <- ErrBotsLocked
 		return
 	}
 
@@ -422,7 +422,7 @@ func (r *Room) handleRemoveBot(removeBotCommand RemoveBotCommand) {
 	r.mu.Unlock()
 
 	if targetBot == nil {
-		removeBotCommand.Result <- fmt.Errorf("bot player not found")
+		removeBotCommand.Result <- ErrBotNotInRoom
 		return
 	}
 
@@ -449,28 +449,6 @@ func (r *Room) handleRemoveBot(removeBotCommand RemoveBotCommand) {
 //     go room.Run()
 
 // }
-
-func (r *Room) AddToAddBotChannel(ctx context.Context, addBotCommand AddBotCommand) error {
-	select {
-	case r.addBot <- addBotCommand:
-		fmt.Println("Success adding bot my lord!")
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-r.done:
-		return fmt.Errorf("room was closed")
-	}
-}
-func (r *Room) AddToRemoveBotChannel(ctx context.Context, removeBotCommand RemoveBotCommand) error {
-	select {
-	case r.removeBot <- removeBotCommand:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-r.done:
-		return fmt.Errorf("room was closed")
-	}
-}
 
 func (r *Room) SubmitGuess(ctx context.Context, command SubmitGuessCommand) error {
 	select {

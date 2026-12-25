@@ -15,6 +15,7 @@ var (
 	ErrNotEnoughPlayers    = errors.New("cannot start a game with fewer than two players")
 	ErrOnlyHostCanStart    = errors.New("only the room host can start the game")
 	ErrWordPackUnavailable = errors.New("word pack is unknown, inactive or has no words")
+	ErrInvalidSettings     = errors.New("settings_snapshot cannot be stored")
 	ErrRoomClosed          = errors.New("room is closed")
 )
 
