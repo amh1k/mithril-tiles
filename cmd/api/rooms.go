@@ -65,7 +65,7 @@ func (app *application) roomErrorResponse(w http.ResponseWriter, r *http.Request
 		},
 		http.StatusUnprocessableEntity: {realtime.ErrWordPackUnavailable},
 		http.StatusTooManyRequests:     {realtime.ErrTooManyRooms},
-		http.StatusServiceUnavailable:  {realtime.ErrServerFull},
+		http.StatusServiceUnavailable:  {realtime.ErrServerFull, realtime.ErrShuttingDown},
 	} {
 		for _, refusal := range refusals {
 			if errors.Is(err, refusal) {

@@ -11,11 +11,12 @@ var (
 	ErrRoomNotFound = errors.New("this room does not exist; join it first")
 	ErrTooManyRooms = errors.New("you have too many open rooms; leave one or try again in a minute")
 	ErrServerFull   = errors.New("there is no space for another room right now; try again later")
+	ErrShuttingDown = errors.New("the server is restarting; try again in a moment")
 )
 
 const (
 	DefaultMaxRooms          = 1000
-	defaultMaxRoomsPerPerson = 5
+	DefaultMaxRoomsPerPerson = 5
 )
 
 type RoomManager struct {
@@ -28,6 +29,7 @@ type RoomManager struct {
 	roomSettings           RoomSettings
 	maxRooms               int
 	maxRoomsPerPerson      int
+	shuttingDown           bool
 }
 
 func NewRoomManager(gameLifecycle GameLifecycle) *RoomManager {
@@ -49,7 +51,7 @@ func NewRoomManagerWithMessageHistoryCapacity(
 		drawingProvider:        TemplateDrawingProvider{},
 		roomSettings:           DefaultRoomSettings(),
 		maxRooms:               DefaultMaxRooms,
-		maxRoomsPerPerson:      defaultMaxRoomsPerPerson,
+		maxRoomsPerPerson:      DefaultMaxRoomsPerPerson,
 	}
 }
 
@@ -101,6 +103,9 @@ func (rm *RoomManager) FindRoom(roomCode string) (*Room, error) {
 func (rm *RoomManager) CanJoin(roomCode string, principal data.Principal) error {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
+	if rm.shuttingDown {
+		return ErrShuttingDown
+	}
 	if rm.openRoomLocked(roomCode) != nil {
 		return nil
 	}
@@ -112,6 +117,9 @@ func (rm *RoomManager) CanJoin(roomCode string, principal data.Principal) error 
 func (rm *RoomManager) GetOrCreateRoom(roomCode string, principal data.Principal) (*Room, error) {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
+	if rm.shuttingDown {
+		return nil, ErrShuttingDown
+	}
 	if room := rm.openRoomLocked(roomCode); room != nil {
 		return room, nil
 	}
