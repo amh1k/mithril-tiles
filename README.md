@@ -157,8 +157,7 @@ Detailed engineering references:
 
 - [System architecture](ARCHITECTURE.md)
 - [Database design](database_design.md)
-- [Frontend specification](frontend_spec.md)
-- [Bot implementation design](implementation_bot.md)
+- [Bot architecture](ARCHITECTURE.md#bot-architecture)
 
 ## Built With
 
@@ -179,7 +178,7 @@ Detailed engineering references:
 ### Prerequisites
 
 - Go 1.26.3 or the version declared in [go.mod](go.mod)
-- Node.js 20.9 or later and npm
+- Node.js 22.12 or later and npm
 - PostgreSQL
 - Docker when running Testcontainers-backed API tests
 
@@ -188,25 +187,19 @@ Detailed engineering references:
 ```bash
 git clone https://github.com/amh1k/mithril-tiles.git
 cd mithril-tiles
-cd frontend && npm install && cd ..
+cd frontend && npm ci && cd ..
 ```
 
 ### 2. Start the API
 
 ```bash
-cp .env.example .env
+cp .env.example .env   # then set DATABASE_URL
 go run ./cmd/api
 ```
 
-Set the backend environment at minimum:
+Only `DATABASE_URL` is required. [`.env.example`](.env.example) lists every variable with a short explanation. Optional features stay off while their variables are empty.
 
-```dotenv
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/mithril_tiles?sslmode=disable
-CORS_TRUSTED_ORIGINS=http://localhost:3000
-RATE_LIMIT_TRUSTED_PROXIES=
-```
-
-The API listens on `http://localhost:4000` by default and applies database migrations during startup.
+The API listens on `http://localhost:4000` by default and applies database migrations during startup. If the database has no word pack yet, a migration adds a small Starter Pack, so a game can be played at once.
 
 ### 3. Start the frontend
 
@@ -226,6 +219,16 @@ APP_ORIGIN=http://localhost:3000
 
 Open `http://localhost:3000` and answer the Call of Mithril.
 
+### 4. Create the first administrator
+
+Administrators manage word packs and bot profiles. Register an account in the app, then give it the admin role:
+
+```bash
+go run ./cmd/make-admin user@example.com
+```
+
+The command uses the same `DATABASE_URL`. The Docker image contains it as `./make-admin`.
+
 </details>
 
 ### Optional bot providers
@@ -239,34 +242,128 @@ Only one provider is selected at startup. Precedence follows the order below.
 | 3 | `GEMINI_API_KEY` | Google Gemini models |
 | Fallback | No key | Deterministic guesses and template drawings |
 
-`GROQ_MODEL` can override the configured Groq model. Never commit `.env` files, provider keys, database credentials, or WebSocket ticket URLs.
+`GROQ_MODEL` can override the configured Groq model. `BOT_MAX_CONCURRENT_CALLS` (default 8) and `BOT_DAILY_CALL_LIMIT` (default 2000) limit AI calls. Beyond a limit, bots use the fallback. Never commit `.env` files, provider keys, database credentials, or WebSocket ticket URLs.
+
+## Deployment
+
+The [`Dockerfile`](Dockerfile) builds the API. The container runs as an unprivileged user and listens on `PORT` (default 4000). Pass the variables from [`.env.example`](.env.example) as environment variables. Run **one** instance only, because live rooms exist in the memory of one process.
+
+### Rate limits behind the website
+
+The Next.js server calls the API for all visitors. Without further settings, the API therefore sees one address for everyone, and visitors who are not signed in share one rate limit. To give each visitor their own limit, set both of these:
+
+| Variable | Where | Value |
+| --- | --- | --- |
+| `BFF_SHARED_SECRET` | API and frontend | The same random value of at least 32 characters, for example from `openssl rand -hex 32` |
+| `CLIENT_IP_HEADER` | Frontend only | The request header in which the hosting platform puts the visitor's address, for example `x-real-ip` |
+
+Choose a header that the platform always overwrites and that holds exactly one address. If there is no such header, leave `CLIENT_IP_HEADER` empty. The secret belongs to the server: never give it a `NEXT_PUBLIC_` name.
+
+`RATE_LIMIT_TRUSTED_PROXIES` is separate. It lists the networks of reverse proxies directly in front of the API whose `X-Forwarded-For` header can be trusted.
+
+### Health checks
+
+| Endpoint | Meaning | Use it for |
+| --- | --- | --- |
+| `GET /v1/healthcheck` | The process answers. Does not contact the database. | Deciding whether to restart the server |
+| `GET /v1/readiness` | The database answers too, otherwise 503. | Deciding whether to send traffic, and monitoring |
+
+Do not restart the server when only readiness fails. A restart does not repair the database, and it ends all live games.
+
+### Recovering from a failed migration
+
+If a migration fails, the server stops and the database is marked as dirty. Every later start then fails with `migration N failed earlier and left the database marked dirty`.
+
+1. Read the first error in the log and find the cause. Back up the database.
+2. Check what migration `N` changed. PostgreSQL runs each of the current migration files as one transaction, so normally nothing was changed.
+3. Fix the cause. Then record the last version that is really applied, normally `N - 1`:
+
+   ```sql
+   UPDATE schema_migrations SET version = <N - 1>, dirty = false;
+   ```
+
+   If `N` is 1, run `DELETE FROM schema_migrations;` instead.
+4. Start the server again. It repeats migration `N`.
+
+### Rolling back a release
+
+At startup, the server looks for the file of the version that the database is at. An older image does not contain the newest migration files, so it refuses to start with `no migration found for version N`. Servers that are already running are not affected.
+
+To go back from version 10 to a release that ends at version 8:
+
+1. Back up the database and stop the server.
+2. Run the down migrations of the **newer** release, highest number first, then record the version:
+
+   ```bash
+   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction \
+     -f migrations/000010_seed_starter_word_pack.down.sql \
+     -f migrations/000009_case_insensitive_identity.down.sql \
+     -c "UPDATE schema_migrations SET version = 8, dirty = false"
+   ```
+
+3. Start the older release.
+
+Read each down migration first, because it can delete data. Number 10 removes the Starter Pack, including words added to it, unless a game has used the pack.
+
+### Accounts that differ only in letter case
+
+Emails and handles are unique regardless of case. If an older database already holds such duplicates, migration 9 does not fail. It creates ordinary indexes, and the application alone refuses new duplicates. To get the unique indexes, first list the duplicates:
+
+```sql
+SELECT lower(email) AS email, array_agg(id ORDER BY created_at) AS user_ids
+FROM users WHERE email IS NOT NULL
+GROUP BY lower(email) HAVING count(*) > 1;
+
+SELECT lower(handle) AS handle, array_agg(id ORDER BY created_at) AS user_ids
+FROM users WHERE handle IS NOT NULL
+GROUP BY lower(handle) HAVING count(*) > 1;
+```
+
+Decide with the owners which account keeps the value, and change the other one. Then replace the indexes:
+
+```sql
+BEGIN;
+DROP INDEX IF EXISTS users_email_lower_idx;
+CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_key ON users (lower(email));
+DROP INDEX IF EXISTS users_handle_lower_idx;
+CREATE UNIQUE INDEX IF NOT EXISTS users_handle_lower_key ON users (lower(handle));
+COMMIT;
+```
 
 ## Quality Gates
 
 ```bash
 # Backend
-go test ./...
-go test -race ./internal/realtime
 go vet ./...
+go test ./...
+go test -race ./internal/...
+go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 # Frontend
 cd frontend
-npm test
+npx next typegen && npx tsc --noEmit
 npm run lint
-npx tsc --noEmit
+npm test
 npm run build
+npm audit --omit=dev --audit-level=high
 ```
 
-Database-backed integration tests require Docker. The repository contains focused coverage for data persistence, room lifecycle behavior, provider parsing, realtime events, frontend routes, stores, and room presentation.
+[GitHub Actions](.github/workflows/ci.yml) runs the same checks on every pull request. The two vulnerability scans are advisory. Database-backed integration tests require Docker. The repository contains focused coverage for data persistence, room lifecycle behavior, provider parsing, realtime events, frontend routes, stores, and room presentation.
 
 ## Project Stage
 
-Mithril Tiles already delivers its end-to-end multiplayer loop, from identity and room entry through realtime rounds and persisted final scores. Current work is focused on production hardening: richer reconnect recovery, realtime abuse controls, graceful shutdown, observability, CI, browser-level end-to-end coverage, and continued bot-quality improvements.
+Mithril Tiles already delivers its end-to-end multiplayer loop, from identity and room entry through realtime rounds and persisted final scores. Next steps are observability, browser-level end-to-end coverage, and continued bot-quality improvements.
+
+Known limitations:
+
+- Email addresses are not verified, and there is no password reset.
+- The API runs as a single instance.
 
 ## Repository Guide
 
 ```text
 cmd/api/                 HTTP API, middleware, startup, and handlers
+cmd/make-admin/          gives an existing user the admin role
 cmd/player-test/         development WebSocket client
 internal/data/           PostgreSQL models and persistence
 internal/realtime/       rooms, game lifecycle, WebSockets, and bots
