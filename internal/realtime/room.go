@@ -213,15 +213,6 @@ type Room struct {
 	messageMu     sync.Mutex
 	nextMessageID int
 
-	// Persistence
-	// walFile *os.File
-	// walMu   sync.Mutex
-	// dataDir string
-
-	// Sessions
-	sessions   map[string]*SessionInfo
-	sessionsMu sync.Mutex
-
 	botRuntimes map[uuid.UUID]*BotRuntime
 }
 
@@ -272,7 +263,6 @@ func buildRoom(
 		drawStroke:      make(chan DrawStroke, 256),
 		scores:          make(map[principalScoreKey]int),
 		globalScores:    make(map[principalScoreKey]PlayerFinalScore),
-		sessions:        make(map[string]*SessionInfo),
 		messages:        messages,
 		startTime:       time.Now(),
 		roomCode:        roomCode,
@@ -387,13 +377,12 @@ func (r *Room) handleAddBot(addBotCommand AddBotCommand) {
 		BotProfile: &addBotCommand.Profile,
 	}
 	player := &Player{
-		Conn:           nil,
-		Principal:      principal,
-		Outgoing:       make(chan string, 10),
-		LastActive:     time.Now(),
-		ReconnectToken: uuid.NewString(),
-		cancel:         func() {},
-		Type:           botPlayer,
+		Conn:       nil,
+		Principal:  principal,
+		Outgoing:   make(chan string, 10),
+		LastActive: time.Now(),
+		cancel:     func() {},
+		Type:       botPlayer,
 	}
 	joinResult := make(chan error, 1)
 	r.handleJoin(joinRequest{player: player, result: joinResult})

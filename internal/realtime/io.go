@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 	"mithrilTiles.abdulmoiz.net/internal/data"
 )
@@ -40,13 +39,12 @@ func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, c
 	defer cancel()
 
 	player := &Player{
-		Conn:           conn,
-		Principal:      *principal,
-		Outgoing:       make(chan string, 10),
-		LastActive:     time.Now(),
-		ReconnectToken: uuid.NewString(),
-		cancel:         cancel,
-		Type:           humanPlayer,
+		Conn:       conn,
+		Principal:  *principal,
+		Outgoing:   make(chan string, 10),
+		LastActive: time.Now(),
+		cancel:     cancel,
+		Type:       humanPlayer,
 	}
 
 	status, reason := websocket.StatusNormalClosure, "connection closed"
@@ -110,7 +108,6 @@ func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, c
 	})
 
 	_ = group.Wait()
-	room.updateSessionActivity(username)
 }
 
 // deliver hands a value to the room loop, giving up if either side is gone.
@@ -326,20 +323,6 @@ func handleCommand(ctx context.Context, player *Player, room *Room, command stri
 			count = 100
 		}
 		room.sendHistory(player, count)
-
-	case "/token":
-		room.sessionsMu.Lock()
-		session := room.sessions[player.Principal.DisplayName()]
-		room.sessionsMu.Unlock()
-
-		if session != nil {
-			msg := fmt.Sprintf("Your reconnect token:\n")
-			msg += fmt.Sprintf("   reconnect:%s:%s\n", player.Principal.DisplayName(), session.ReconnectToken)
-			select {
-			case player.Outgoing <- msg:
-			default:
-			}
-		}
 
 	case "/quit":
 		// Written directly, because the queue is not flushed before closing.

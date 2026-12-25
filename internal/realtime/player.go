@@ -26,20 +26,18 @@ const (
 )
 
 type Player struct {
-	Type           playerType
-	Conn           *websocket.Conn
-	Principal      data.Principal //Contains guest or user info
-	Outgoing       chan string    // Buffered channel for writes
-	LastActive     time.Time      // For idle detection
-	MessagesSent   int            // Statistics
-	MessagesRecv   int
-	IsSlowPlayer   bool // Testing flag
-	ReconnectToken string
-	Mu             sync.Mutex // Protects stats fields
-	cancel         context.CancelFunc
-	leaveOnce      sync.Once   // so that player is  unregistered only once
-	quit           atomic.Bool // left on purpose, so the seat is not held
-	replaced       atomic.Bool // a newer connection has the seat
+	Type         playerType
+	Conn         *websocket.Conn
+	Principal    data.Principal //Contains guest or user info
+	Outgoing     chan string    // Buffered channel for writes
+	LastActive   time.Time      // For idle detection
+	MessagesSent int            // Statistics
+	MessagesRecv int
+	Mu           sync.Mutex // Protects stats fields
+	cancel       context.CancelFunc
+	leaveOnce    sync.Once   // so that player is  unregistered only once
+	quit         atomic.Bool // left on purpose, so the seat is not held
+	replaced     atomic.Bool // a newer connection has the seat
 
 	// Seat state, protected by Room.mu.
 	seatOrder      int
