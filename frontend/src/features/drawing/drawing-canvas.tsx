@@ -21,13 +21,25 @@ export const CANVAS_PARCHMENT_COLOR = "#f3e7cf";
 /** Width of the eraser compared to the chosen brush. */
 const ERASER_SCALE = 2.5;
 
+/**
+ * The time between two segments, whatever the refresh rate of the display. The
+ * server drops strokes above 120 per second, which others would see as gaps.
+ */
+const SEGMENT_INTERVAL_MS = 1_000 / 60;
+/** Frames come slightly early or late, which must not cost a whole frame. */
+const FRAME_TOLERANCE_MS = 1;
+
 type ActiveStroke = {
   brushSize: number;
   color: string;
   /** The animation frame that will draw what happened since the last one. */
   frame: number | null;
   hasDrawn: boolean;
+  /** Where the last segment ended, which for a dot is beside the pointer. */
   lastPoint: NormalizedPoint;
+  lastPointerPoint: NormalizedPoint;
+  /** When the next segment may be drawn, on the clock of animation frames. */
+  nextDrawAt: number;
   nextPoint: NormalizedPoint | null;
   pointerId: number;
 };
@@ -128,13 +140,16 @@ export function DrawingCanvas({
       return;
     }
 
+    const point = pointerEventToNormalizedPoint(event);
     event.currentTarget.setPointerCapture(event.pointerId);
     activeStrokeRef.current = {
       brushSize: isErasing ? brushSize * ERASER_SCALE : brushSize,
       color,
       frame: null,
       hasDrawn: false,
-      lastPoint: pointerEventToNormalizedPoint(event),
+      lastPoint: point,
+      lastPointerPoint: point,
+      nextDrawAt: 0,
       nextPoint: null,
       pointerId: event.pointerId,
     };
@@ -168,25 +183,39 @@ export function DrawingCanvas({
     }
   }
 
-  /** Pointers report far more often than the screen can show. */
+  /**
+   * Pointers and fast displays report far more often than is worth sending. The
+   * points in between are joined into one segment, here as well as for others.
+   */
   function scheduleSegment(activeStroke: ActiveStroke) {
-    activeStroke.frame ??= requestAnimationFrame(() => {
+    activeStroke.frame ??= requestAnimationFrame((time) => {
       activeStroke.frame = null;
+      if (time < activeStroke.nextDrawAt - FRAME_TOLERANCE_MS) {
+        scheduleSegment(activeStroke);
+        return;
+      }
+
+      // Counting from the planned time keeps the average at 60 per second when
+      // the frames do not fit the interval, as on a 144 Hz display.
+      const isLate = time - activeStroke.nextDrawAt > SEGMENT_INTERVAL_MS;
+      activeStroke.nextDrawAt =
+        (isLate ? time : activeStroke.nextDrawAt) + SEGMENT_INTERVAL_MS;
       drawSegment(activeStroke);
     });
   }
 
-  /** Draws and sends the line since the last frame, or a dot for a tap. */
+  /** Draws and sends the line since the last segment, or a dot for a tap. */
   function drawSegment(activeStroke: ActiveStroke) {
     const from = activeStroke.lastPoint;
-    let to = activeStroke.nextPoint ?? from;
+    const pointerPoint = activeStroke.nextPoint ?? activeStroke.lastPointerPoint;
+    const hasMoved =
+      pointerPoint.x !== activeStroke.lastPointerPoint.x ||
+      pointerPoint.y !== activeStroke.lastPointerPoint.y;
 
-    if (to.x === from.x && to.y === from.y) {
-      if (activeStroke.hasDrawn) {
-        return;
-      }
-      to = dotEndPoint(from);
+    if (!hasMoved && activeStroke.hasDrawn) {
+      return;
     }
+    const to = hasMoved ? pointerPoint : dotEndPoint(from);
 
     const stroke: DrawStroke = {
       brush_size: activeStroke.brushSize,
@@ -199,6 +228,7 @@ export function DrawingCanvas({
 
     activeStroke.hasDrawn = true;
     activeStroke.lastPoint = to;
+    activeStroke.lastPointerPoint = pointerPoint;
     activeStroke.nextPoint = null;
     strokes.append(stroke);
     onStroke?.(stroke);

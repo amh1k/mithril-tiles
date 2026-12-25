@@ -19,13 +19,15 @@ const context = {
   stroke: vi.fn(),
 };
 let bounds = { height: 300, left: 0, top: 0, width: 400 };
-let frames = new Map<number, () => void>();
+let frames = new Map<number, FrameRequestCallback>();
+let frameTime = 0;
 
-function nextFrame() {
+function nextFrame(refreshRate = 60) {
+  frameTime += 1_000 / refreshRate;
   const callbacks = [...frames.values()];
   frames.clear();
   for (const callback of callbacks) {
-    callback();
+    callback(frameTime);
   }
 }
 
@@ -59,8 +61,9 @@ describe("drawing with a pointer", () => {
   beforeEach(() => {
     let nextId = 1;
     frames = new Map();
+    frameTime = 5_000;
     bounds = { height: 300, left: 0, top: 0, width: 400 };
-    vi.stubGlobal("requestAnimationFrame", (callback: () => void) => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
       frames.set(nextId, callback);
       return nextId++;
     });
@@ -105,6 +108,73 @@ describe("drawing with a pointer", () => {
     pointer("pointerMove", 200, 200);
     nextFrame();
     expect(strokes).toHaveLength(2);
+  });
+
+  it.each([60, 75, 120, 144, 240])(
+    "sends about 60 joined segments per second at %i Hz",
+    (refreshRate) => {
+      const seconds = 10;
+      const { strokes } = renderCanvas();
+      const sentPerSecond: number[] = [];
+
+      pointer("pointerDown", 0, 0);
+      for (let second = 0; second < seconds; second++) {
+        const sentBefore = strokes.length;
+        for (let frame = 0; frame < refreshRate; frame++) {
+          const x = (second * refreshRate + frame) % 400;
+          pointer("pointerMove", x, frame);
+          pointer("pointerMove", x, frame + 0.5);
+          nextFrame(refreshRate);
+        }
+        sentPerSecond.push(strokes.length - sentBefore);
+      }
+      pointer("pointerMove", 100, 100);
+      pointer("pointerUp", 200, 150);
+
+      expect(Math.max(...sentPerSecond)).toBeLessThanOrEqual(62);
+      expect(Math.min(...sentPerSecond)).toBeGreaterThanOrEqual(58);
+      strokes.slice(1).forEach((stroke, index) => {
+        const previous = strokes[index];
+        expect([stroke.from_x, stroke.from_y]).toEqual([
+          previous.to_x,
+          previous.to_y,
+        ]);
+      });
+      expect(strokes.at(-1)).toMatchObject({ to_x: 0.5, to_y: 0.5 });
+      expect(context.stroke).toHaveBeenCalledTimes(strokes.length);
+    },
+  );
+
+  it("shows a waiting point even if the pointer then rests", () => {
+    const { strokes } = renderCanvas();
+
+    pointer("pointerDown", 0, 0);
+    nextFrame(240);
+    pointer("pointerMove", 40, 0);
+    nextFrame(240);
+    expect(strokes).toHaveLength(1);
+
+    for (let frame = 0; frame < 4; frame++) {
+      nextFrame(240);
+    }
+    expect(strokes).toHaveLength(2);
+    expect(strokes[1]).toMatchObject({ to_x: 0.1 });
+    expect(frames.size).toBe(0);
+  });
+
+  it("draws one dot for each of several fast taps", () => {
+    const { strokes } = renderCanvas();
+
+    for (const x of [40, 80, 120, 160, 200]) {
+      pointer("pointerDown", x, 30);
+      nextFrame(240);
+      pointer("pointerUp", x, 30);
+      nextFrame(240);
+    }
+
+    expect(strokes.map(({ from_x }) => from_x)).toEqual([
+      0.1, 0.2, 0.3, 0.4, 0.5,
+    ]);
   });
 
   it("keeps what was drawn when the system cancels the pointer", () => {
