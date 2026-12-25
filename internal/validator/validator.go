@@ -3,6 +3,8 @@ package validator
 import (
 	"regexp"
 	"slices"
+	"strings"
+	"unicode"
 )
 
 var (
@@ -38,6 +40,20 @@ func PermittedValue[T comparable](value T, permittedValues ...T) bool {
 func Matches(value string, rx *regexp.Regexp) bool {
 	return rx.MatchString(value)
 }
+
+// SingleLine reports whether the value has no control characters or line
+// breaks. PostgreSQL also refuses to store the NUL character.
+func SingleLine(value string) bool {
+	return !strings.ContainsFunc(value, func(r rune) bool {
+		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+	})
+}
+
+// MultiLine is like SingleLine, but allows line breaks and tabs.
+func MultiLine(value string) bool {
+	return SingleLine(strings.NewReplacer("\n", "", "\r", "", "\t", "").Replace(value))
+}
+
 func Unique[T comparable](values []T) bool {
 	uniqueValues := make(map[T]bool)
 	for _, value := range values {

@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -68,8 +71,25 @@ func (p *Password) Matches(plaintextPassword string) (bool, error) {
 	}
 	return true, nil
 }
+
+const (
+	maxEmailLength     = 254
+	maxAvatarURLLength = 2048
+
+	// reservedDisplayName is the sender name of the game's own chat messages.
+	reservedDisplayName = "system"
+)
+
+var handleRX = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+
+// NormalizeEmail returns the form in which emails are stored.
+func NormalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
 func ValidateEmail(v *validator.Validator, email string) {
 	v.Check(email != "", "email", "must be provided")
+	v.Check(len(email) <= maxEmailLength, "email", "must not be more than 254 bytes long")
 	v.Check(validator.Matches(email, validator.EmailRX), "email", "must be a valid email address")
 }
 func ValidatePasswordPlaintext(v *validator.Validator, password string) {
@@ -81,11 +101,49 @@ func ValidateDisplayName(v *validator.Validator, displayName string) {
 	v.Check(strings.TrimSpace(displayName) != "", "display_name", "must be provided")
 	v.Check(len(displayName) >= 3, "display_name", "must be at least 3 bytes long")
 	v.Check(len(displayName) <= 60, "display_name", "must not be more than 60 bytes long")
+	v.Check(validator.SingleLine(displayName), "display_name", "must not contain control characters")
+	v.Check(!isReservedDisplayName(displayName), "display_name", "is reserved")
 }
+
+func isReservedDisplayName(displayName string) bool {
+	// Ignore invisible characters, so that a lookalike is refused too.
+	visible := strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, displayName)
+	return strings.EqualFold(strings.TrimSpace(visible), reservedDisplayName)
+}
+
+// Validatehandle checks a new handle. Older accounts may hold handles with
+// other characters, so do not apply it to a handle that is not being changed.
 func Validatehandle(v *validator.Validator, handle string) {
 	v.Check(strings.TrimSpace(handle) != "", "handle", "must be provided")
 	v.Check(len(handle) >= 3, "handle", "must be atleast 3 bytes long")
 	v.Check(len(handle) <= 60, "handle", "must not be more than 60 bytes long")
+	v.Check(
+		validator.Matches(handle, handleRX),
+		"handle",
+		"must contain only letters, digits, underscores, dots, and hyphens",
+	)
+}
+
+func ValidateAvatarURL(v *validator.Validator, avatarURL string) {
+	if avatarURL == "" {
+		return
+	}
+	v.Check(len(avatarURL) <= maxAvatarURLLength, "avatar_url", "must not be more than 2048 bytes long")
+	location, err := url.Parse(avatarURL)
+	v.Check(
+		err == nil &&
+			location.Scheme == "https" &&
+			location.Hostname() != "" &&
+			location.User == nil &&
+			validator.SingleLine(avatarURL),
+		"avatar_url",
+		"must be an https URL",
+	)
 }
 
 func (m UserModel) Insert(user *User) error {

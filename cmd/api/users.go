@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,11 +27,17 @@ func (app *application) registerUserHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	input.DisplayName = strings.TrimSpace(input.DisplayName)
+	input.Handle = strings.TrimSpace(input.Handle)
+	input.Email = data.NormalizeEmail(input.Email)
+	input.AvatarURL = strings.TrimSpace(input.AvatarURL)
+
 	v := validator.New()
 	data.ValidateDisplayName(v, input.DisplayName)
 	data.Validatehandle(v, input.Handle)
 	data.ValidateEmail(v, input.Email)
 	data.ValidatePasswordPlaintext(v, input.Password)
+	data.ValidateAvatarURL(v, input.AvatarURL)
 	if !v.Valid() {
 		app.failedValidationResponse(w, r, v.Errors)
 		return
@@ -166,23 +173,28 @@ func (app *application) updateUserHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if input.DisplayName != nil {
-		user.DisplayName = *input.DisplayName
-	}
-	if input.Handle != nil {
-		user.Handle = *input.Handle
-	}
-	if input.Email != nil {
-		user.Email = *input.Email
-	}
-	if input.AvatarURL != nil {
-		user.AvatarURL = *input.AvatarURL
-	}
-
+	// Validate only what changes: older accounts may hold values that the
+	// current rules refuse.
 	v := validator.New()
-	data.ValidateDisplayName(v, user.DisplayName)
-	data.Validatehandle(v, user.Handle)
-	data.ValidateEmail(v, user.Email)
+	if input.DisplayName != nil {
+		displayName := strings.TrimSpace(*input.DisplayName)
+		if displayName != user.DisplayName {
+			data.ValidateDisplayName(v, displayName)
+			user.DisplayName = displayName
+		}
+	}
+	if input.Handle != nil && *input.Handle != user.Handle {
+		user.Handle = strings.TrimSpace(*input.Handle)
+		data.Validatehandle(v, user.Handle)
+	}
+	if input.Email != nil && *input.Email != user.Email {
+		user.Email = data.NormalizeEmail(*input.Email)
+		data.ValidateEmail(v, user.Email)
+	}
+	if input.AvatarURL != nil && *input.AvatarURL != user.AvatarURL {
+		user.AvatarURL = strings.TrimSpace(*input.AvatarURL)
+		data.ValidateAvatarURL(v, user.AvatarURL)
+	}
 	if input.Password != nil {
 		data.ValidatePasswordPlaintext(v, *input.Password)
 	}

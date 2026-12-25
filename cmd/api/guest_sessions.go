@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"mithrilTiles.abdulmoiz.net/internal/data"
@@ -19,6 +20,7 @@ func (app *application) createGuestSessionHandler(w http.ResponseWriter, r *http
 		return
 	}
 
+	input.DisplayName = strings.TrimSpace(input.DisplayName)
 	v := validator.New()
 	data.ValidateDisplayName(v, input.DisplayName)
 	if !v.Valid() {
