@@ -343,11 +343,15 @@ func (s *gameLifecycleService) EndRound(
 			return classifyPersistenceError("resolve score participant", err)
 		}
 
+		reason := "correct_guess"
+		if score.IsDrawer {
+			reason = "drawer_bonus"
+		}
 		roundScore := &data.RoundScore{
 			RoundID:       gameRound.ID,
 			ParticipantID: participantID,
 			PointsEarned:  score.Points,
-			ScoreReason:   "correct_guess",
+			ScoreReason:   reason,
 			AwardedAt:     endedAt,
 		}
 		_, err = s.models.RoundScores.InsertWithTx(ctx, tx, roundScore)

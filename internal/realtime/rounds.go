@@ -175,8 +175,10 @@ func (r *Room) closeRound(roundNumber int) (RoundEndRequest, bool) {
 	}
 	r.stopRoundLocked()
 
+	var drawerKey principalScoreKey
 	if r.currentDrawer != nil {
-		r.addPointsLocked(newPrincipalScoreKey(r.currentDrawer.Principal), r.correctGuesses*2)
+		drawerKey = newPrincipalScoreKey(r.currentDrawer.Principal)
+		r.addPointsLocked(drawerKey, r.correctGuesses*2)
 	}
 	request := RoundEndRequest{
 		GameID:      r.gameID,
@@ -189,6 +191,7 @@ func (r *Room) closeRound(roundNumber int) (RoundEndRequest, bool) {
 		request.Scores = append(request.Scores, PlayerRoundScore{
 			Principal: r.globalScores[key].Principal,
 			Points:    points,
+			IsDrawer:  key == drawerKey,
 		})
 	}
 	r.broadcastSnapshotLocked()

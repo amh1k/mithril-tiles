@@ -331,8 +331,12 @@ func TestChat(t *testing.T) {
 				roundScore.PointsEarned,
 			)
 		}
-		if roundScore.ScoreReason != "correct_guess" {
-			t.Fatalf("expected score reason %q, got %q", "correct_guess", roundScore.ScoreReason)
+		expectedReason := "correct_guess"
+		if roundScore.ParticipantID == firstDrawer {
+			expectedReason = "drawer_bonus"
+		}
+		if roundScore.ScoreReason != expectedReason {
+			t.Fatalf("expected score reason %q, got %q", expectedReason, roundScore.ScoreReason)
 		}
 		if roundScore.AwardedAt.IsZero() {
 			t.Fatal("expected score award time")

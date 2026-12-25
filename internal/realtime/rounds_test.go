@@ -328,6 +328,9 @@ func TestScoresAreShownAndSavedConsistently(t *testing.T) {
 		}
 		for _, score := range round.Scores {
 			totals[score.Principal.ID()] += score.Points
+			if i == 0 && score.IsDrawer != (score.Principal.ID() == drawer.ID()) {
+				t.Errorf("drawer flag of %s is %t", score.Principal.DisplayName(), score.IsDrawer)
+			}
 		}
 	}
 	for _, score := range lifecycle.endGames[0].Scores {

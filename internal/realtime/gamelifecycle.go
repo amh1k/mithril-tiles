@@ -51,6 +51,7 @@ type RoundStartResult struct {
 type PlayerRoundScore struct {
 	Principal data.Principal
 	Points    int
+	IsDrawer  bool // the points are the bonus for the guesses of the others
 }
 
 // RoundEndRequest is safe to repeat: ending a completed round succeeds without
