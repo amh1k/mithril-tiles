@@ -64,10 +64,11 @@ func (s *gameLifecycleService) StartGame(
 	if !packActive {
 		return nil, realtime.ErrWordPackUnavailable
 	}
-	word, err := s.models.Words.GetRandomForPackWithTx(
+	word, err := s.models.Words.GetRandomForGameWithTx(
 		ctx,
 		tx,
 		request.WordPackID,
+		uuid.Nil,
 	)
 	if errors.Is(err, data.ErrRecordNotFound) {
 		return nil, realtime.ErrWordPackUnavailable
@@ -241,10 +242,11 @@ func (s *gameLifecycleService) StartRound(
 		return nil, classifyPersistenceError("resolve drawer participant", err)
 	}
 
-	word, err := s.models.Words.GetRandomForPackWithTx(
+	word, err := s.models.Words.GetRandomForGameWithTx(
 		ctx,
 		tx,
 		game.WordPackID,
+		game.ID,
 	)
 	if err != nil {
 		if errors.Is(err, data.ErrRecordNotFound) {

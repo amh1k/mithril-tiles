@@ -233,6 +233,57 @@ func TestGameLifecyclePersistence(t *testing.T) {
 		}
 	})
 
+	t.Run("words are not repeated while the pack has others", func(t *testing.T) {
+		game := fixture.startGame(t, "WORDS001")
+		words := map[uuid.UUID]int{}
+		for round := 2; round <= 4; round++ {
+			if err := fixture.service.EndRound(ctx, fixture.endRoundRequest(game, round-1)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fixture.service.StartRound(ctx, realtime.RoundStartRequest{
+				GameID: game.ID, RoomCode: game.RoomCode, RoundNumber: round,
+				Drawer: fixture.host, Participants: []data.Principal{fixture.host, fixture.other}, DurationSeconds: 30,
+			}); err != nil {
+				t.Fatal(err) // round 4 has to repeat a word
+			}
+		}
+		for round := 1; round <= 3; round++ {
+			saved, err := fixture.app.models.GameRounds.GetByGameAndRoundNumber(game.ID, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			words[saved.WordID]++
+		}
+		if len(words) != 3 {
+			t.Fatalf("expected 3 different words in 3 rounds, got %d", len(words))
+		}
+	})
+
+	t.Run("only stale games are abandoned", func(t *testing.T) {
+		stale, recent := fixture.startGame(t, "STALE001"), fixture.startGame(t, "RECENT01")
+		for _, query := range []string{
+			`UPDATE games SET started_at = now() - interval '16 minutes' WHERE id = $1`,
+			`UPDATE game_rounds SET started_at = now() - interval '16 minutes' WHERE game_id = $1`,
+		} {
+			if _, err := fixture.app.models.Games.DB.Exec(ctx, query, stale.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if abandoned, err := fixture.app.models.Games.AbandonStaleGames(ctx, 15*time.Minute); err != nil || abandoned != 1 {
+			t.Fatalf("abandoned %d games (%v), want 1", abandoned, err)
+		}
+		for status, game := range map[string]*data.Game{"abandoned": stale, "started": recent} {
+			for _, query := range []string{
+				`SELECT count(*) FROM games WHERE id = $1 AND status = $2 AND (ended_at IS NULL) = ($2 = 'started')`,
+				`SELECT count(*) FROM game_rounds WHERE game_id = $1 AND status = $2 AND (ended_at IS NULL) = ($2 = 'started')`,
+			} {
+				if got := fixture.count(t, query, game.ID, status); got != 1 {
+					t.Fatalf("game %s and its round should be %s", game.RoomCode, status)
+				}
+			}
+		}
+	})
+
 	t.Run("saves for an unknown game are refused for good", func(t *testing.T) {
 		request := fixture.endRoundRequest(&data.Game{ID: uuid.New(), RoomCode: "MISSING1"}, 1)
 		if err := fixture.service.EndRound(ctx, request); !errors.Is(err, realtime.ErrSaveNotRetryable) {

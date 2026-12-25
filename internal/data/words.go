@@ -30,20 +30,30 @@ type Word struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
-func (m WordModel) GetRandomForPackWithTx(
+// GetRandomForGameWithTx picks a word the game has not used yet. It repeats a
+// word only if the pack has no others. A new game has no ID yet: pass uuid.Nil.
+func (m WordModel) GetRandomForGameWithTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	wordPackID uuid.UUID,
+	gameID uuid.UUID,
 ) (*Word, error) {
 	query := `
 	SELECT id, word_pack_id, text, difficulty, created_at
 	FROM words
 	WHERE word_pack_id = $1
-	ORDER BY random()
+	ORDER BY
+		EXISTS (
+			SELECT 1
+			FROM game_rounds
+			WHERE game_rounds.game_id = $2
+				AND game_rounds.word_id = words.id
+		),
+		random()
 	LIMIT 1`
 
 	word := &Word{}
-	err := tx.QueryRow(ctx, query, wordPackID).Scan(
+	err := tx.QueryRow(ctx, query, wordPackID, gameID).Scan(
 		&word.ID,
 		&word.WordPackID,
 		&word.Text,
