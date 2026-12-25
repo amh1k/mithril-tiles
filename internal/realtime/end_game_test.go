@@ -88,7 +88,7 @@ func TestPersistEndGameStopsOnNonRetryableError(t *testing.T) {
 	lifecycle := &endGameLifecycleStub{
 		endGame: func(context.Context, GameEndRequest) (*GameEndResult, error) {
 			attempts.Add(1)
-			return nil, fmt.Errorf("%w: invalid final scores", ErrGameEndNotRetryable)
+			return nil, fmt.Errorf("%w: invalid final scores", ErrSaveNotRetryable)
 		},
 	}
 	room, err := NewRoom("permanent-error", lifecycle, func(string) {})
@@ -103,7 +103,7 @@ func TestPersistEndGameStopsOnNonRetryableError(t *testing.T) {
 	}
 
 	_, err = room.persistEndGame(GameEndRequest{GameID: uuid.New(), RoomCode: "permanent-error"})
-	if !errors.Is(err, ErrGameEndNotRetryable) {
+	if !errors.Is(err, ErrSaveNotRetryable) {
 		t.Fatalf("expected non-retryable error, got %v", err)
 	}
 	if attempts.Load() != 1 {
@@ -131,7 +131,7 @@ func TestPersistEndGameStopsAfterMaximumAttempts(t *testing.T) {
 	}
 
 	_, err = room.persistEndGame(GameEndRequest{GameID: uuid.New(), RoomCode: "retry-limit"})
-	if !errors.Is(err, ErrGameEndRetriesExhausted) {
+	if !errors.Is(err, ErrSaveRetriesExhausted) {
 		t.Fatalf("expected exhausted retry error, got %v", err)
 	}
 	if attempts.Load() != 3 {
@@ -182,7 +182,7 @@ func TestPersistEndGameStopsDuringBackoffWhenRoomCloses(t *testing.T) {
 func TestHandleEndGameMovesToFailedState(t *testing.T) {
 	lifecycle := &endGameLifecycleStub{
 		endGame: func(context.Context, GameEndRequest) (*GameEndResult, error) {
-			return nil, fmt.Errorf("%w: invalid final scores", ErrGameEndNotRetryable)
+			return nil, fmt.Errorf("%w: invalid final scores", ErrSaveNotRetryable)
 		},
 	}
 	room, err := NewRoom("failed-end", lifecycle, func(string) {})

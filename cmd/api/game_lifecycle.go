@@ -305,27 +305,27 @@ func (s *gameLifecycleService) EndGame(
 	request realtime.GameEndRequest,
 ) (*realtime.GameEndResult, error) {
 	if request.GameID == uuid.Nil {
-		return nil, nonRetryableGameEndError("game ID is required")
+		return nil, nonRetryableError("game ID is required")
 	}
 	if request.RoomCode == "" {
-		return nil, nonRetryableGameEndError("room code is required")
+		return nil, nonRetryableError("room code is required")
 	}
 	if len(request.Scores) == 0 {
-		return nil, nonRetryableGameEndError("at least one final score is required")
+		return nil, nonRetryableError("at least one final score is required")
 	}
 	scores := append([]realtime.PlayerFinalScore(nil), request.Scores...)
 	seenPrincipals := make(map[string]struct{}, len(scores))
 	for i := range scores {
 		principal := scores[i].Principal
 		if principal.ID() == uuid.Nil {
-			return nil, nonRetryableGameEndError(
+			return nil, nonRetryableError(
 				"final score %d has an invalid principal",
 				i,
 			)
 		}
 		key := fmt.Sprintf("%s:%s", principal.Type, principal.ID())
 		if _, exists := seenPrincipals[key]; exists {
-			return nil, nonRetryableGameEndError(
+			return nil, nonRetryableError(
 				"duplicate final score for principal %s",
 				key,
 			)
@@ -350,12 +350,12 @@ func (s *gameLifecycleService) EndGame(
 	game, err := s.models.Games.GetByIDForUpdate(ctx, tx, request.GameID)
 	if err != nil {
 		if errors.Is(err, data.ErrRecordNotFound) {
-			return nil, nonRetryableGameEndError("game %s was not found", request.GameID)
+			return nil, nonRetryableError("game %s was not found", request.GameID)
 		}
-		return nil, classifyGameEndPersistenceError("get game for update", err)
+		return nil, classifyPersistenceError("get game for update", err)
 	}
 	if game.RoomCode != request.RoomCode {
-		return nil, nonRetryableGameEndError(
+		return nil, nonRetryableError(
 			"game does not belong to room %q",
 			request.RoomCode,
 		)
@@ -363,13 +363,13 @@ func (s *gameLifecycleService) EndGame(
 	if game.Status == "completed" {
 		finalScores, err := s.models.GameFinalScores.GetAllForGameWithTx(ctx, tx, game.ID)
 		if err != nil {
-			return nil, classifyGameEndPersistenceError(
+			return nil, classifyPersistenceError(
 				"get completed game final scores",
 				err,
 			)
 		}
 		if len(finalScores) == 0 {
-			return nil, nonRetryableGameEndError(
+			return nil, nonRetryableError(
 				"completed game %s has no final scores",
 				game.ID,
 			)
@@ -380,7 +380,7 @@ func (s *gameLifecycleService) EndGame(
 		}, nil
 	}
 	if game.Status != "started" {
-		return nil, nonRetryableGameEndError(
+		return nil, nonRetryableError(
 			"cannot complete game in status %q",
 			game.Status,
 		)
@@ -397,13 +397,13 @@ func (s *gameLifecycleService) EndGame(
 		)
 		if err != nil {
 			if errors.Is(err, data.ErrRecordNotFound) {
-				return nil, nonRetryableGameEndError(
+				return nil, nonRetryableError(
 					"final-score participant %s is not part of game %s",
 					score.Principal.ID(),
 					game.ID,
 				)
 			}
-			return nil, classifyGameEndPersistenceError(
+			return nil, classifyPersistenceError(
 				"resolve final-score participant",
 				err,
 			)
@@ -424,19 +424,19 @@ func (s *gameLifecycleService) EndGame(
 		finalScores,
 	)
 	if err != nil {
-		return nil, classifyGameEndPersistenceError("insert game final scores", err)
+		return nil, classifyPersistenceError("insert game final scores", err)
 	}
 
 	endedAt := time.Now()
 	game, err = s.models.Games.CompleteWithTx(ctx, tx, game.ID, endedAt)
 	if err != nil {
 		if errors.Is(err, data.ErrRecordNotFound) {
-			return nil, nonRetryableGameEndError(
+			return nil, nonRetryableError(
 				"game %s is no longer startable",
 				game.ID,
 			)
 		}
-		return nil, classifyGameEndPersistenceError("complete game", err)
+		return nil, classifyPersistenceError("complete game", err)
 	}
 
 	if err = tx.Commit(ctx); err != nil {
@@ -449,21 +449,21 @@ func (s *gameLifecycleService) EndGame(
 	}, nil
 }
 
-func nonRetryableGameEndError(format string, args ...any) error {
+func nonRetryableError(format string, args ...any) error {
 	return fmt.Errorf(
 		"%w: %s",
-		realtime.ErrGameEndNotRetryable,
+		realtime.ErrSaveNotRetryable,
 		fmt.Sprintf(format, args...),
 	)
 }
 
-func classifyGameEndPersistenceError(operation string, err error) error {
+func classifyPersistenceError(operation string, err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) &&
 		(strings.HasPrefix(pgErr.Code, "22") ||
 			strings.HasPrefix(pgErr.Code, "23") ||
 			strings.HasPrefix(pgErr.Code, "42")) {
-		return nonRetryableGameEndError("%s: %v", operation, err)
+		return nonRetryableError("%s: %v", operation, err)
 	}
 	return fmt.Errorf("%s: %w", operation, err)
 }

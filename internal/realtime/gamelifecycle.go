@@ -11,8 +11,8 @@ import (
 )
 
 var (
-	ErrGameEndNotRetryable     = errors.New("game end error is not retryable")
-	ErrGameEndRetriesExhausted = errors.New("game end retries exhausted")
+	ErrSaveNotRetryable     = errors.New("save cannot succeed if repeated")
+	ErrSaveRetriesExhausted = errors.New("save retries exhausted")
 )
 
 type GamePersistenceRequest struct {

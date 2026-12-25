@@ -947,7 +947,7 @@ func (r *Room) persistEndGame(request GameEndRequest) (*GameEndResult, error) {
 		}
 
 		lastErr = err
-		retryable := !errors.Is(err, ErrGameEndNotRetryable)
+		retryable := !errors.Is(err, ErrSaveNotRetryable)
 		slog.Warn(
 			"game completion attempt failed",
 			"room_code", request.RoomCode,
@@ -980,7 +980,7 @@ func (r *Room) persistEndGame(request GameEndRequest) (*GameEndResult, error) {
 
 	return nil, fmt.Errorf(
 		"%w after %d attempts: %w",
-		ErrGameEndRetriesExhausted,
+		ErrSaveRetriesExhausted,
 		policy.MaxAttempts,
 		lastErr,
 	)
