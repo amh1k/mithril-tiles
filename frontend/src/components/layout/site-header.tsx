@@ -19,7 +19,12 @@ export function SiteHeader() {
 function SiteTabs({ pathname }: { pathname: string }) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { data: principal, isPending } = useQuery({
+  const {
+    data: principal,
+    errorUpdateCount,
+    isFetching,
+    refetch,
+  } = useQuery({
     queryKey: authSessionQueryKey,
     queryFn: getCurrentSession,
     retry: false,
@@ -33,6 +38,9 @@ function SiteTabs({ pathname }: { pathname: string }) {
       router.refresh();
     },
   });
+
+  // Without an answer nobody knows who this is, so do not offer to sign in.
+  const isUnknown = principal === undefined && errorUpdateCount > 0;
 
   function tab(href: string, label: string) {
     return (
@@ -53,7 +61,17 @@ function SiteTabs({ pathname }: { pathname: string }) {
         {principal?.type === "user" &&
           principal.role === "admin" &&
           tab("/admin", "Admin")}
-        {!isPending && !principal && tab("/login", "Sign in")}
+        {isUnknown && (
+          <button
+            className="tab"
+            disabled={isFetching}
+            onClick={() => void refetch()}
+            type="button"
+          >
+            {isFetching ? "Checking session…" : "Retry session"}
+          </button>
+        )}
+        {principal === null && tab("/login", "Sign in")}
         {principal && (
           <button
             className="tab"

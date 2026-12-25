@@ -61,6 +61,33 @@ describe("SiteHeader", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("offers a retry when the session could not be checked", async () => {
+    const user = userEvent.setup();
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 502 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          principal: {
+            type: "guest",
+            id: "1a34b2da-1280-4f70-aeca-08c8f34426c6",
+            display_name: "Guest One",
+          },
+        }),
+      );
+    renderWithQueryClient(<SiteHeader />);
+
+    const retry = await screen.findByRole("button", { name: "Retry session" });
+    expect(
+      screen.queryByRole("link", { name: "Sign in" }),
+    ).not.toBeInTheDocument();
+    await user.click(retry);
+
+    expect(
+      await screen.findByRole("button", { name: "Sign out" }),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("leaves rooms without a site header", () => {
     pathname.current = "/room/ABC123";
     renderWithQueryClient(<SiteHeader />);
