@@ -1,5 +1,13 @@
 # Mithril Tiles Product Audit
 
+> **Status, 25 December 2026.** The audit below is unchanged and describes an earlier version, so its line references may be out of date. These items have been addressed since then:
+>
+> - Critical blockers 1 to 7: game lifecycle failures, one seat per person, realtime input limits, canvas recovery, empty rooms, recognising the drawer by ID, and strokes sent while no round is running.
+> - Release quality: frontend lint passes, and CI runs the listed checks on every pull request. Browser end-to-end and load tests are not included.
+> - Accounts and safety: token revocation at sign-out, cleanup of expired sessions, confirmed account deletion, avatar validation with generated image names, and a readiness check.
+>
+> Items not listed here were not reviewed for this note. See [ARCHITECTURE.md](ARCHITECTURE.md) for the current behaviour.
+
 ## Audit Verdict
 
 Mithril Tiles has a strong technical foundation and is already beyond a typical portfolio demo. It has guest and registered authentication, private rooms, realtime gameplay, server-authoritative scoring, persistent results, AI bots, administration tools, tests, and a polished visual identity.
