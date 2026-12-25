@@ -4,7 +4,7 @@
 >
 > - Critical blockers 1 to 7: game lifecycle failures, one seat per person, realtime input limits, canvas recovery, empty rooms, recognising the drawer by ID, and strokes sent while no round is running.
 > - Release quality: frontend lint passes, and CI runs the listed checks on every pull request. Browser end-to-end and load tests are not included.
-> - Accounts and safety: token revocation at sign-out, cleanup of expired sessions, confirmed account deletion, avatar validation with generated image names, and a readiness check.
+> - Accounts and safety: token revocation at sign-out, cleanup of expired sessions, confirmed account deletion, avatar validation with generated image names, a readiness check, and graceful shutdown.
 >
 > Items not listed here were not reviewed for this note. See [ARCHITECTURE.md](ARCHITECTURE.md) for the current behaviour.
 

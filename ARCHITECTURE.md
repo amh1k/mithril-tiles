@@ -52,7 +52,7 @@ During gameplay it is the authoritative gatekeeper. It verifies principal identi
 
 ### Room manager and room actors
 
-`RoomManager` holds active rooms in memory, keyed by room code. A room is created on demand and runs its own event loop. Typed commands and events are delivered through channels so joins, leaves, bot membership changes, game start, drawing, guesses, and bot actions are serialized in one place.
+`RoomManager` holds active rooms in memory, keyed by room code. A room is created when the first player connects and runs its own event loop. The number of open rooms is limited, for the whole server and per person. Typed commands and events are delivered through channels so joins, leaves, bot membership changes, game start, drawing, guesses, and bot actions are serialized in one place.
 
 Each `Room` owns transient match state:
 
@@ -69,9 +69,9 @@ The room broadcasts public snapshots and events, while private messages are used
 
 ### Game lifecycle and persistence
 
-The realtime layer calls a `GameLifecycle` implementation at game boundaries. It creates durable games and participants when play begins, records rounds and round scores, and writes final rankings when the game completes. PostgreSQL therefore preserves the outcome, while the active room keeps only the state needed to run the match.
+The realtime layer calls a `GameLifecycle` implementation at game boundaries. It creates durable games and participants when play begins, records rounds and round scores, and writes final rankings when the game completes. Players with equal points share a rank. Everybody with the most points wins, unless nobody scored. PostgreSQL therefore preserves the outcome, while the active room keeps only the state needed to run the match.
 
-A save that fails for a temporary reason is repeated a few times. A game that cannot continue, for example because a save keeps failing or no human player is left, becomes `abandoned`. This state is final, and the room closes. If humans remain but there are too few players for the next round, the game ends early and its scores are kept. A graceful shutdown abandons the server's own running games. At startup, games that a crash left behind are abandoned once they are more than 15 minutes old, because another server may still be running during a deployment.
+A save that fails for a temporary reason is repeated a few times. A game that cannot continue, for example because a save keeps failing or no human player is left, becomes `abandoned`. This state is final, and the room closes. If humans remain but there are too few players for the next round, the game ends early and its scores are kept. A graceful shutdown abandons the server's own running games. Games that a crash left behind are abandoned at startup and in the hourly maintenance. They must be more than 15 minutes old, because another server may still be running during a deployment.
 
 ## Realtime Protocol
 
@@ -132,7 +132,7 @@ After any other code, the client also reconnects automatically, waiting longer a
 
 Invalid strokes are ignored. Strokes are not sent back to the connection that drew them.
 
-During a round, the drawer cannot chat. A guesser's chat message that contains the word counts as a correct guess and is not shown. Players who have already guessed cannot send messages that contain the word.
+During a round, the drawer cannot chat. A guesser's short chat message that contains the word counts as a correct guess and is not shown. A longer one does not count, and only its author sees it. Players who have already guessed cannot send messages that contain the word.
 
 ## Bot Architecture
 
@@ -143,7 +143,7 @@ Bots are first-class room participants backed by reusable `bot_profiles` records
 - bot guesses pass through the same typed submission and scoring path as human guesses;
 - bot strokes pass through the same drawer authorization path as human strokes.
 
-The provider interfaces keep gameplay independent of a particular AI vendor. The application selects Groq when `GROQ_API_KEY` is set, otherwise xAI Grok when `GROK_API_KEY` is set, otherwise Gemini when `GEMINI_API_KEY` is set. Deterministic guessing and template drawing remain the fallback when no provider is configured, when a provider fails, and when a call limit is reached. `BOT_MAX_CONCURRENT_CALLS` limits simultaneous calls and `BOT_DAILY_CALL_LIMIT` limits calls per day.
+The provider interfaces keep gameplay independent of a particular AI vendor. The application selects Groq when `GROQ_API_KEY` is set, otherwise xAI Grok when `GROK_API_KEY` is set, otherwise Gemini when `GEMINI_API_KEY` is set. Deterministic guessing and template drawing remain the fallback when no provider is configured, when a provider fails, and when a call limit is reached. `BOT_MAX_CONCURRENT_CALLS` limits simultaneous calls and `BOT_DAILY_CALL_LIMIT` limits calls per UTC day. Both are counted in the memory of the process.
 
 ## Persistence Boundary
 

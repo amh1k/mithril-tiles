@@ -240,13 +240,23 @@ Only one provider is selected at startup. Precedence follows the order below.
 | 1 | `GROQ_API_KEY` | Groq-hosted models |
 | 2 | `GROK_API_KEY` | xAI Grok models |
 | 3 | `GEMINI_API_KEY` | Google Gemini models |
-| Fallback | No key | Deterministic guesses and template drawings |
+| Fallback | No key | Guesses from the word pack and template drawings |
 
-`GROQ_MODEL` can override the configured Groq model. `BOT_MAX_CONCURRENT_CALLS` (default 8) and `BOT_DAILY_CALL_LIMIT` (default 2000) limit AI calls. Beyond a limit, bots use the fallback. Never commit `.env` files, provider keys, database credentials, or WebSocket ticket URLs.
+`GROQ_MODEL` replaces the default Groq model, `openai/gpt-oss-120b`. The models of the other providers are fixed in the code. `BOT_MAX_CONCURRENT_CALLS` (default 8) and `BOT_DAILY_CALL_LIMIT` (default 2000) limit AI calls. Beyond a limit, bots use the fallback. The daily count is kept in memory: it starts again at midnight UTC and at every restart, so set a spending limit with the provider as well. Never commit `.env` files, provider keys, database credentials, or WebSocket ticket URLs.
 
 ## Deployment
 
 The [`Dockerfile`](Dockerfile) builds the API. The container runs as an unprivileged user and listens on `PORT` (default 4000). Pass the variables from [`.env.example`](.env.example) as environment variables. Run **one** instance only, because live rooms exist in the memory of one process.
+
+### Room limits
+
+A server holds at most 1000 open rooms. To change that, override the container command and add the flag `-max-rooms`. One person can have at most 5 open rooms that they created. Rooms close by themselves: a lobby after 60 seconds without people, and a finished game after 60 seconds.
+
+### Stopping and restarting
+
+On `SIGTERM` or `SIGINT`, the server refuses new rooms, marks running games as abandoned, and asks the players to reconnect. This takes at most about 8 seconds, so give the container at least 10 seconds before it is killed. Running games do not continue after a restart.
+
+If the server is killed or crashes, its games stay open in the database. They are abandoned at a later start or by the hourly maintenance, once they are more than 15 minutes old.
 
 ### Rate limits behind the website
 
@@ -289,13 +299,14 @@ If a migration fails, the server stops and the database is marked as dirty. Ever
 
 At startup, the server looks for the file of the version that the database is at. An older image does not contain the newest migration files, so it refuses to start with `no migration found for version N`. Servers that are already running are not affected.
 
-To go back from version 10 to a release that ends at version 8:
+To go back from version 11 to a release that ends at version 8:
 
 1. Back up the database and stop the server.
 2. Run the down migrations of the **newer** release, highest number first, then record the version:
 
    ```bash
    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction \
+     -f migrations/000011_allow_tied_final_ranks.down.sql \
      -f migrations/000010_seed_starter_word_pack.down.sql \
      -f migrations/000009_case_insensitive_identity.down.sql \
      -c "UPDATE schema_migrations SET version = 8, dirty = false"
@@ -303,7 +314,7 @@ To go back from version 10 to a release that ends at version 8:
 
 3. Start the older release.
 
-Read each down migration first, because it can delete data. Number 10 removes the Starter Pack, including words added to it, unless a game has used the pack.
+Read each down migration first, because it can delete data. Number 11 gives players who shared a final rank different ranks. Number 10 removes the Starter Pack, including words added to it, unless a game has used the pack.
 
 ### Accounts that differ only in letter case
 
