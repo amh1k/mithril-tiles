@@ -1,7 +1,6 @@
 package realtime
 
 import (
-	"fmt"
 	"sync"
 )
 
@@ -83,14 +82,8 @@ func (rm *RoomManager) GetOrCreateRoom(roomCode string) (*Room, error) {
 	room.guessProvider = rm.guessProvider
 	room.drawingProvider = rm.drawingProvider
 	rm.rooms[roomCode] = room
-	err = fmt.Errorf("Room capacity filled to the brim")
-	if !room.canJoin() {
-		return nil, err
-	}
 
 	go room.Run()
-	// if len(room.players)
-
 	return room, nil
 }
 
