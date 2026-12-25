@@ -60,11 +60,13 @@ type application struct {
 	wg             sync.WaitGroup // background work that uses the database
 	roomManager    *realtime.RoomManager
 	requestLimiter *clientRateLimiter
-	// accountLimiter and roomLimiter are keyed by principal, passwordLimiter by
+	// accountLimiter and roomLimiter are keyed by principal, the others by
 	// the account whose password is being tried.
-	accountLimiter  *clientRateLimiter
-	roomLimiter     *clientRateLimiter
-	passwordLimiter *clientRateLimiter
+	accountLimiter *clientRateLimiter
+	roomLimiter    *clientRateLimiter
+	// passwordLimiter also separates sign-in attempts by address.
+	passwordLimiter        *clientRateLimiter
+	accountPasswordLimiter *clientRateLimiter
 	// avatarUploader is nil when no image host is configured.
 	avatarUploader avatarUploader
 }
@@ -193,6 +195,8 @@ func main() {
 		roomLimiter:     newClientRateLimiter(roomLimiterRPS, roomLimiterBurst),
 		passwordLimiter: newClientRateLimiter(passwordLimiterRPS, passwordLimiterMaxFailed),
 		avatarUploader:  avatarUploader,
+
+		accountPasswordLimiter: newClientRateLimiter(accountPasswordLimiterRPS, accountPasswordLimiterBurst),
 	}
 	app.abandonStaleGames(ctx)
 	err = app.serve()

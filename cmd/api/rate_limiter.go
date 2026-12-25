@@ -22,15 +22,23 @@ const (
 	rateLimiterCleanupInterval = time.Minute
 	rateLimiterMaxClients      = 50_000
 
-	bffSecretHeader          = "X-Mithril-BFF-Secret"
-	bffClientIPHeader        = "X-Mithril-Client-IP"
-	minimumBFFSecretLength   = 32
-	accountLimiterRPS        = 0.2
-	accountLimiterBurst      = 5
-	roomLimiterRPS           = 2
-	roomLimiterBurst         = 10
+	bffSecretHeader        = "X-Mithril-BFF-Secret"
+	bffClientIPHeader      = "X-Mithril-Client-IP"
+	minimumBFFSecretLength = 32
+	accountLimiterRPS      = 0.2
+	accountLimiterBurst    = 5
+	roomLimiterRPS         = 2
+	roomLimiterBurst       = 10
+
+	// One address may try 10 passwords for an account, then 1 per minute. That
+	// is far below what an account accepts from all addresses together, so a
+	// single address cannot keep the owner out.
 	passwordLimiterRPS       = 1.0 / 60
 	passwordLimiterMaxFailed = 10
+	// All addresses together may try 100, then 5 per minute: about 7300 on the
+	// first day and 7200 on each later one.
+	accountPasswordLimiterRPS   = 5.0 / 60
+	accountPasswordLimiterBurst = 100
 )
 
 type rateLimitClient struct {
@@ -184,21 +192,38 @@ func addressKey(address netip.Addr) string {
 	return address.String()
 }
 
-// passwordAttemptKey identifies an account in the password limiter. Hashing
-// keeps the key small, whatever a client sends.
-func passwordAttemptKey(purpose, account string) string {
-	hash := sha256.Sum256([]byte(purpose + ":" + account))
+// passwordAttemptKey identifies in a password limiter whose password is tried,
+// and by whom. Hashing keeps the key small, whatever a client sends. Only the
+// last part may contain NUL characters.
+func passwordAttemptKey(parts ...string) string {
+	hash := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return string(hash[:])
 }
 
+// allowLoginAttempt applies the limit of the address first. Attempts that it
+// blocks do not count for the account, whose limit only stops guessing from many
+// addresses. Attempts count whether or not the account exists. Reset the
+// returned key in the password limiter after a correct password.
+func (app *application) allowLoginAttempt(w http.ResponseWriter, r *http.Request, email string) (key string, allowed bool) {
+	key = passwordAttemptKey("login", app.rateLimitAddress(r), email)
+	if !app.allowPasswordAttempt(w, r, app.passwordLimiter, key) {
+		return key, false
+	}
+	return key, app.allowPasswordAttempt(w, r, app.accountPasswordLimiter, passwordAttemptKey("login", email))
+}
+
 // allowPasswordAttempt counts an attempt before the password is checked, so
-// that simultaneous guesses count too. Reset the key after a correct password.
-// Attempts count whether or not the account exists.
-func (app *application) allowPasswordAttempt(w http.ResponseWriter, r *http.Request, key string) bool {
+// that simultaneous guesses count too.
+func (app *application) allowPasswordAttempt(
+	w http.ResponseWriter,
+	r *http.Request,
+	limiter *clientRateLimiter,
+	key string,
+) bool {
 	if !app.config.limiter.enabled {
 		return true
 	}
-	allowed, retryAfter := app.passwordLimiter.allow(key)
+	allowed, retryAfter := limiter.allow(key)
 	if !allowed {
 		app.rateLimitedResponse(w, r, retryAfter)
 	}

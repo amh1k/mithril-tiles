@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -181,23 +182,83 @@ func TestLogin(t *testing.T) {
 		}
 	})
 
-	t.Run("attempts are limited per account", func(t *testing.T) {
+	t.Run("attempts are limited per address and account", func(t *testing.T) {
+		const secret = "0123456789abcdef0123456789abcdef"
 		app.config.limiter.enabled = true
+		app.config.limiter.bffSharedSecret = secret
 		app.requestLimiter = newClientRateLimiter(1000, 1000)
 		app.passwordLimiter = newClientRateLimiter(0.0001, 2)
-		limited := httptest.NewServer(app.routes())
-		defer limited.Close()
+		app.accountPasswordLimiter = newClientRateLimiter(0.0001, 5)
+		handler := app.routes()
+		loginFrom := func(address, email, password string, want int) {
+			t.Helper()
+			body, err := json.Marshal(credentials(email, password))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, login, bytes.NewReader(body))
+			request.Header.Set(bffSecretHeader, secret)
+			request.Header.Set(bffClientIPHeader, address)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != want {
+				t.Fatalf("login as %s from %s: got %d, want %d", email, address, response.Code, want)
+			}
+		}
+		const attacker, owner = "198.51.100.1", "203.0.113.1"
 
-		// A correct password clears earlier failures.
-		call(t, limited.URL, http.MethodPost, login, "", credentials("alice@example.com", "wrong password"), http.StatusUnauthorized)
-		call(t, limited.URL, http.MethodPost, login, "", credentials("alice@example.com", testPassword), http.StatusCreated)
+		// An email without an account must behave in the same way.
+		for email, correct := range map[string]int{
+			"alice@example.com":  http.StatusCreated,
+			"nobody@example.com": http.StatusUnauthorized,
+		} {
+			loginFrom(attacker, email, "wrong password", http.StatusUnauthorized)
+			loginFrom(attacker, strings.ToUpper(email), "wrong password", http.StatusUnauthorized)
+			for range 6 { // more than the account accepts, if these counted
+				loginFrom(attacker, email, testPassword, http.StatusTooManyRequests)
+			}
+			loginFrom(owner, email, testPassword, correct)
 
-		for _, email := range []string{"alice@example.com", "nobody@example.com"} {
-			call(t, limited.URL, http.MethodPost, login, "", credentials(email, "wrong password"), http.StatusUnauthorized)
-			call(t, limited.URL, http.MethodPost, login, "", credentials(strings.ToUpper(email), "wrong password"), http.StatusUnauthorized)
-			call(t, limited.URL, http.MethodPost, login, "", credentials(email, testPassword), http.StatusTooManyRequests)
+			// The account has accepted 3 of 5 attempts.
+			loginFrom("198.51.100.2", email, "wrong password", http.StatusUnauthorized)
+			loginFrom("198.51.100.3", email, "wrong password", http.StatusUnauthorized)
+			loginFrom("198.51.100.4", email, testPassword, http.StatusTooManyRequests)
 		}
 	})
+
+	t.Run("a correct password clears the failures of the address", func(t *testing.T) {
+		app.passwordLimiter = newClientRateLimiter(0.0001, 2)
+		app.accountPasswordLimiter = newClientRateLimiter(0.0001, 100)
+		limited := httptest.NewServer(app.routes())
+		defer limited.Close()
+		for range 2 {
+			call(t, limited.URL, http.MethodPost, login, "", credentials("alice@example.com", "wrong password"), http.StatusUnauthorized)
+			call(t, limited.URL, http.MethodPost, login, "", credentials("alice@example.com", testPassword), http.StatusCreated)
+		}
+	})
+}
+
+// With the real numbers, an address that never stops trying must leave the
+// account open to others.
+func TestOneAddressCannotExhaustAnAccount(t *testing.T) {
+	now := time.Unix(1_000, 0)
+	address := newClientRateLimiter(passwordLimiterRPS, passwordLimiterMaxFailed)
+	account := newClientRateLimiter(accountPasswordLimiterRPS, accountPasswordLimiterBurst)
+	address.now = func() time.Time { return now }
+	account.now = address.now
+
+	for range 24 * 60 * 6 { // a day, every 10 seconds
+		now = now.Add(10 * time.Second)
+		if allowed, _ := address.allow("attacker"); !allowed {
+			continue
+		}
+		if allowed, _ := account.allow("account"); !allowed {
+			t.Fatal("one address used up the attempts of the account")
+		}
+	}
+	if allowed, _ := account.allow("account"); !allowed {
+		t.Fatal("the owner is locked out")
+	}
 }
 
 func TestUpdateAccount(t *testing.T) {

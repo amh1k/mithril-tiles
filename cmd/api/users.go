@@ -93,8 +93,8 @@ func (app *application) loginUserHandler(w http.ResponseWriter, r *http.Request)
 
 	}
 	email := strings.TrimSpace(input.Email)
-	attemptKey := passwordAttemptKey("login", data.NormalizeEmail(email))
-	if !app.allowPasswordAttempt(w, r, attemptKey) {
+	attemptKey, allowed := app.allowLoginAttempt(w, r, data.NormalizeEmail(email))
+	if !allowed {
 		return
 	}
 
@@ -305,8 +305,10 @@ func (app *application) checkCurrentPassword(
 		app.failedValidationResponse(w, r, v.Errors)
 		return false
 	}
+	// Only someone who is signed in gets here, so an outsider cannot use this
+	// limit against the owner.
 	attemptKey := passwordAttemptKey("confirm", user.ID.String())
-	if !app.allowPasswordAttempt(w, r, attemptKey) {
+	if !app.allowPasswordAttempt(w, r, app.passwordLimiter, attemptKey) {
 		return false
 	}
 	match, err := user.Password.Matches(currentPassword)
