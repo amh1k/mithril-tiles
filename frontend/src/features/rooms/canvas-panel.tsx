@@ -82,7 +82,7 @@ export function CanvasPanel({
               {isActiveRound
                 ? isCurrentPlayerDrawer
                   ? "Draw clearly—the room is watching in real time."
-                  : "Watch the drawing and enter your guess next to it."
+                  : "Watch the drawing and enter your guess in the chat panel."
                 : "The canvas opens when a round starts."}
             </CardDescription>
             <div className="mt-3 flex min-w-0 flex-wrap gap-2">

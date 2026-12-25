@@ -30,11 +30,12 @@ export function PlayerCard({
 
   return (
     <div
-      className="player-card-enter rounded-xl border border-[#8f6a43]/55 bg-[#352318] p-3 text-[#f6e8d0] transition-[border-color,background-color,box-shadow] duration-200 hover:border-[#c19a62] hover:bg-[#3d291c] hover:shadow-sm dark:bg-[#352318] dark:text-[#f6e8d0] data-[connected=false]:opacity-60"
-      data-connected={player.isConnected}
+      className="player-card-enter rounded-xl border border-[#8f6a43]/55 bg-[#352318] p-3 text-[#f6e8d0] transition-[border-color,background-color,box-shadow] duration-200 hover:border-[#c19a62] hover:bg-[#3d291c] hover:shadow-sm dark:bg-[#352318] dark:text-[#f6e8d0]"
       style={{ "--player-index": rank - 1 } as CSSProperties}
     >
-      <div className="flex items-center gap-3">
+      <div
+        className={`flex items-center gap-3 ${player.isConnected ? "" : "opacity-60"}`}
+      >
         <div className="relative">
           <div className="flex size-10 items-center justify-center rounded-full border border-[#946440]/45 bg-[#2b1e12] font-heading text-xs font-semibold text-[#e4d4bc]">
             {player.displayName.slice(0, 2).toUpperCase()}
