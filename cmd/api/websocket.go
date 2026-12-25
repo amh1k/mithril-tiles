@@ -78,6 +78,12 @@ func (app *application) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		r = app.contextSetPrincipal(r, principal)
 	}
 
+	room, err := app.roomManager.GetOrCreateRoom(roomID, *principal)
+	if err != nil {
+		app.roomErrorResponse(w, r, err)
+		return
+	}
+
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		OriginPatterns: app.config.cors.trustedOrigins,
 	})
@@ -87,14 +93,7 @@ func (app *application) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "connection closed")
 
-	room, err := app.roomManager.GetOrCreateRoom(roomID)
-	if err != nil {
-		app.serverErrorResponse(w, r, err)
-		return
-	}
-
-	ctx := r.Context()
-	realtime.HandlePlayer(conn, room, principal, ctx)
+	app.roomManager.ServePlayer(r.Context(), conn, room, principal)
 }
 
 func (app *application) handleStartGame(w http.ResponseWriter, r *http.Request) {
@@ -129,9 +128,9 @@ func (app *application) handleStartGame(w http.ResponseWriter, r *http.Request) 
 	if !app.ensureRoomCodeUnused(w, r, roomCode) {
 		return
 	}
-	room, err := app.roomManager.GetOrCreateRoom(roomCode)
+	room, err := app.roomManager.FindRoom(roomCode)
 	if err != nil {
-		app.serverErrorResponse(w, r, err)
+		app.errorResponse(w, r, http.StatusNotFound, err.Error())
 		return
 	}
 

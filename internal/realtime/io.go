@@ -27,6 +27,21 @@ type IncomingEvent struct {
 	Data json.RawMessage `json:"data"`
 }
 
+// ServePlayer connects a player to the room obtained for them. If that room
+// closed because it was still empty, they join a new one with the same code.
+func (rm *RoomManager) ServePlayer(ctx context.Context, conn *websocket.Conn, room *Room, principal *data.Principal) {
+	if servePlayer(ctx, conn, room, principal) {
+		return
+	}
+	room, err := rm.GetOrCreateRoom(room.roomCode, *principal)
+	if err != nil {
+		conn.Close(websocket.StatusTryAgainLater, "room unavailable")
+		return
+	}
+	HandlePlayer(conn, room, principal, ctx)
+}
+
+// HandlePlayer runs a player's connection until it ends.
 func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, ctx context.Context) {
 	if conn == nil || room == nil || principal == nil || !principal.IsAuthenticated() {
 		if conn != nil {
@@ -34,7 +49,14 @@ func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, c
 		}
 		return
 	}
+	if !servePlayer(ctx, conn, room, principal) {
+		conn.Close(closeRoomClosed, "room closed")
+	}
+}
 
+// servePlayer returns false, with the connection still open, if the room closed
+// for being empty before the player got a seat.
+func servePlayer(ctx context.Context, conn *websocket.Conn, room *Room, principal *data.Principal) (served bool) {
 	connectionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -47,13 +69,21 @@ func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, c
 		Type:       humanPlayer,
 	}
 
+	served = true
 	status, reason := websocket.StatusNormalClosure, "connection closed"
+	roomClosed := func() {
+		served = !room.closedEmpty.Load()
+		status, reason = closeRoomClosed, "room closed"
+	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			fmt.Printf("panic in HandlePlayer: %v\n", recovered)
+			fmt.Printf("panic in servePlayer: %v\n", recovered)
+			served = true
 			status, reason = websocket.StatusInternalError, "internal server error"
 		}
-		conn.Close(status, reason)
+		if served {
+			conn.Close(status, reason)
+		}
 	}()
 	username := player.name()
 
@@ -63,7 +93,7 @@ func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, c
 	joinResult := make(chan error, 1)
 	if err := deliver(connectionCtx, room, room.join, joinRequest{player: player, result: joinResult}); err != nil {
 		if errors.Is(err, ErrRoomClosed) {
-			status, reason = closeRoomClosed, "room closed"
+			roomClosed()
 		}
 		return
 	}
@@ -73,8 +103,11 @@ func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, c
 
 	select {
 	case err := <-joinResult:
-		if errors.Is(err, ErrRoomFull) {
+		switch {
+		case errors.Is(err, ErrRoomFull):
 			status, reason = closeRoomFull, "room full"
+		case errors.Is(err, ErrRoomClosed):
+			roomClosed()
 		}
 		if err != nil {
 			return
@@ -82,7 +115,7 @@ func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, c
 	case <-connectionCtx.Done():
 		return
 	case <-room.done:
-		status, reason = closeRoomClosed, "room closed"
+		roomClosed()
 		return
 	}
 
@@ -108,6 +141,7 @@ func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, c
 	})
 
 	_ = group.Wait()
+	return
 }
 
 // deliver hands a value to the room loop, giving up if either side is gone.

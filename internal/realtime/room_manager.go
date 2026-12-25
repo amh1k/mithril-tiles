@@ -1,7 +1,21 @@
 package realtime
 
 import (
+	"errors"
 	"sync"
+
+	"mithrilTiles.abdulmoiz.net/internal/data"
+)
+
+var (
+	ErrRoomNotFound = errors.New("this room does not exist; join it first")
+	ErrTooManyRooms = errors.New("you have too many open rooms; leave one or try again in a minute")
+	ErrServerFull   = errors.New("there is no space for another room right now; try again later")
+)
+
+const (
+	DefaultMaxRooms          = 1000
+	defaultMaxRoomsPerPerson = 5
 )
 
 type RoomManager struct {
@@ -12,6 +26,8 @@ type RoomManager struct {
 	guessProvider          GuessProvider
 	drawingProvider        DrawingProvider
 	roomSettings           RoomSettings
+	maxRooms               int
+	maxRoomsPerPerson      int
 }
 
 func NewRoomManager(gameLifecycle GameLifecycle) *RoomManager {
@@ -32,6 +48,8 @@ func NewRoomManagerWithMessageHistoryCapacity(
 		guessProvider:          DeterministicGuessProvider{},
 		drawingProvider:        TemplateDrawingProvider{},
 		roomSettings:           DefaultRoomSettings(),
+		maxRooms:               DefaultMaxRooms,
+		maxRoomsPerPerson:      defaultMaxRoomsPerPerson,
 	}
 }
 
@@ -60,36 +78,103 @@ func (rm *RoomManager) SetRoomSettings(settings RoomSettings) {
 	rm.roomSettings = settings.withDefaults()
 }
 
-func (rm *RoomManager) GetOrCreateRoom(roomCode string) (*Room, error) {
+// SetRoomLimits caps the open rooms of the server and of each person who
+// created them.
+func (rm *RoomManager) SetRoomLimits(total, perPerson int) {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
+	rm.maxRooms = total
+	rm.maxRoomsPerPerson = perPerson
+}
 
-	room, exists := rm.rooms[roomCode]
-	if exists {
+// FindRoom returns an open room without creating one.
+func (rm *RoomManager) FindRoom(roomCode string) (*Room, error) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	if room := rm.openRoomLocked(roomCode); room != nil {
 		return room, nil
 	}
+	return nil, ErrRoomNotFound
+}
 
-	room, err := newRoom(
+// CanJoin reports whether GetOrCreateRoom would currently succeed.
+func (rm *RoomManager) CanJoin(roomCode string, principal data.Principal) error {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	if rm.openRoomLocked(roomCode) != nil {
+		return nil
+	}
+	return rm.checkLimitsLocked(principal)
+}
+
+// GetOrCreateRoom is for players who are about to join. A new room closes by
+// itself if nobody does.
+func (rm *RoomManager) GetOrCreateRoom(roomCode string, principal data.Principal) (*Room, error) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	if room := rm.openRoomLocked(roomCode); room != nil {
+		return room, nil
+	}
+	if err := rm.checkLimitsLocked(principal); err != nil {
+		return nil, err
+	}
+
+	var room *Room
+	var err error
+	room, err = newRoom(
 		roomCode,
 		rm.gameLifecycle,
-		rm.DeleteRoom,
+		func(string) { rm.removeRoom(room) },
 		rm.messageHistoryCapacity,
-	) //main way though which we are able to manipulate database in realtime
+	)
 	if err != nil {
 		return nil, err
 	}
 	room.settings = rm.roomSettings
 	room.guessProvider = rm.guessProvider
 	room.drawingProvider = rm.drawingProvider
+	room.creator = newPrincipalScoreKey(principal)
 	rm.rooms[roomCode] = room
 
+	// Nobody else can hold the lock of a new room. Never lock another room here:
+	// one that panicked may stay locked, and would block every room.
+	room.mu.Lock()
+	room.watchEmptyLocked()
+	room.mu.Unlock()
 	go room.Run()
 	return room, nil
 }
 
-func (rm *RoomManager) DeleteRoom(roomCode string) {
+// openRoomLocked ignores a room that has closed but was not removed yet.
+func (rm *RoomManager) openRoomLocked(roomCode string) *Room {
+	room := rm.rooms[roomCode]
+	if room == nil || room.ctx.Err() != nil {
+		return nil
+	}
+	return room
+}
+
+func (rm *RoomManager) checkLimitsLocked(principal data.Principal) error {
+	if len(rm.rooms) >= rm.maxRooms {
+		return ErrServerFull
+	}
+	created := 0
+	for _, room := range rm.rooms {
+		if room.creator == newPrincipalScoreKey(principal) {
+			created++
+		}
+	}
+	if created >= rm.maxRoomsPerPerson {
+		return ErrTooManyRooms
+	}
+	return nil
+}
+
+// removeRoom keeps a newer room that has replaced the given one.
+func (rm *RoomManager) removeRoom(room *Room) {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
-
-	delete(rm.rooms, roomCode)
+	if rm.rooms[room.roomCode] == room {
+		delete(rm.rooms, room.roomCode)
+	}
 }

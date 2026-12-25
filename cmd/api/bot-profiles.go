@@ -182,9 +182,9 @@ func (app *application) insertBotToRoom(w http.ResponseWriter, r *http.Request) 
 	if !app.ensureRoomCodePlayable(w, r, roomID) {
 		return
 	}
-	room, err := app.roomManager.GetOrCreateRoom(roomID)
+	room, err := app.roomManager.FindRoom(roomID)
 	if err != nil {
-		app.serverErrorResponse(w, r, err)
+		app.errorResponse(w, r, http.StatusNotFound, err.Error())
 		return
 	}
 	var input struct {
@@ -243,9 +243,9 @@ func (app *application) deleteBotFromRoom(w http.ResponseWriter, r *http.Request
 	if !app.ensureRoomCodePlayable(w, r, roomID) {
 		return
 	}
-	room, err := app.roomManager.GetOrCreateRoom(roomID)
+	room, err := app.roomManager.FindRoom(roomID)
 	if err != nil {
-		app.serverErrorResponse(w, r, err)
+		app.errorResponse(w, r, http.StatusNotFound, err.Error())
 		return
 	}
 	var input struct {
