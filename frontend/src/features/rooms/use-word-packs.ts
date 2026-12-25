@@ -17,6 +17,7 @@ export function useWordPacks(activeWordPackId: string | undefined) {
   const [selectedWordPackId, setSelectedWordPackId] = useState("");
   const [wordPackStatus, setWordPackStatus] =
     useState<WordPackLoadStatus>("idle");
+  const [attempt, setAttempt] = useState(1);
 
   useEffect(() => {
     if (activeWordPackId === undefined || wordPack !== null) {
@@ -78,7 +79,7 @@ export function useWordPacks(activeWordPackId: string | undefined) {
     return () => {
       abortController.abort();
     };
-  }, []);
+  }, [attempt]);
 
   function handleConfirmWordPack() {
     const selectedWordPack =
@@ -88,6 +89,8 @@ export function useWordPacks(activeWordPackId: string | undefined) {
   }
 
   return {
+    /** Loads the list again, after a failure or when it was empty. */
+    reload: () => setAttempt((currentAttempt) => currentAttempt + 1),
     confirmWordPack: handleConfirmWordPack,
     selectWordPack: setSelectedWordPackId,
     selectedWordPackId,
