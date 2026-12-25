@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -25,6 +26,7 @@ type UserModel struct {
 var (
 	ErrDuplicateEmail  = errors.New("duplicate email")
 	ErrDuplicateHandle = errors.New("duplicate handle")
+	ErrAmbiguousEmail  = errors.New("several accounts match this email")
 )
 
 const (
@@ -364,6 +366,53 @@ func (m UserModel) GetByEmail(email string) (*User, error) {
 	ORDER BY email = $1 DESC, created_at, id
 	LIMIT 1`
 	return scanUser(m.DB.QueryRow(ctx, query, email))
+}
+
+// PromoteToAdmin gives an active user the admin role. Unlike a login it never
+// guesses between accounts whose emails differ only in case.
+func (m UserModel) PromoteToAdmin(ctx context.Context, email string) (*User, error) {
+	email = strings.TrimSpace(email)
+	var user *User
+	err := pgx.BeginFunc(ctx, m.DB, func(tx pgx.Tx) error {
+		rows, err := tx.Query(
+			ctx,
+			`SELECT id, email = $1 FROM users
+			WHERE lower(email) = lower($1) AND account_status = 'active'
+			FOR UPDATE`,
+			email,
+		)
+		if err != nil {
+			return err
+		}
+		type match struct {
+			ID    uuid.UUID
+			Exact bool
+		}
+		matches, err := pgx.CollectRows(rows, pgx.RowToStructByPos[match])
+		if err != nil {
+			return err
+		}
+		if exact := slices.IndexFunc(matches, func(m match) bool { return m.Exact }); exact >= 0 {
+			matches = matches[exact : exact+1]
+		}
+		switch len(matches) {
+		case 0:
+			return ErrRecordNotFound
+		case 1:
+		default:
+			return ErrAmbiguousEmail
+		}
+		user, err = scanUser(tx.QueryRow(
+			ctx,
+			`UPDATE users SET role = 'admin', updated_at = now() WHERE id = $1 RETURNING `+userColumns,
+			matches[0].ID,
+		))
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return user, nil
 }
 
 func (m UserModel) Get(id uuid.UUID) (*User, error) {
