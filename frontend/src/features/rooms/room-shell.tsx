@@ -190,6 +190,7 @@ function Room({ principal, roomCode }: RoomShellProps) {
         <PlayersPanel
           botControls={botControls}
           canStartGame={canStartGame}
+          currentPlayerId={principal.id}
           isConnected={socket.status === "connected"}
           isCurrentPlayerHost={isCurrentPlayerHost}
           onStartGame={startGame}

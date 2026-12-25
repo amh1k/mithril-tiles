@@ -23,6 +23,7 @@ import { WordPackStatus } from "@/features/rooms/word-pack-selection-panel";
 type PlayersPanelProps = {
   botControls: ReturnType<typeof useBotControls>;
   canStartGame: boolean;
+  currentPlayerId: string;
   isConnected: boolean;
   isCurrentPlayerHost: boolean;
   onStartGame: () => void;
@@ -37,6 +38,7 @@ type PlayersPanelProps = {
 export function PlayersPanel({
   botControls,
   canStartGame,
+  currentPlayerId,
   isConnected,
   isCurrentPlayerHost,
   onStartGame,
@@ -50,9 +52,15 @@ export function PlayersPanel({
   const rankedPlayers = useMemo(
     () =>
       [...roomSnapshot.players].sort(
-        (firstPlayer, secondPlayer) => secondPlayer.score - firstPlayer.score,
+        (firstPlayer, secondPlayer) =>
+          (secondPlayer.totalScore ?? secondPlayer.score) -
+          (firstPlayer.totalScore ?? firstPlayer.score),
       ),
     [roomSnapshot.players],
+  );
+
+  const hasTotalScores = roomSnapshot.players.some(
+    (player) => player.totalScore !== null,
   );
 
   return (
@@ -63,7 +71,9 @@ export function PlayersPanel({
             <CardTitle className="text-[#fff7e7]">Players</CardTitle>
             <CardDescription className="text-[#d8c7aa]">
               {roomSnapshot.phase === "active_round"
-                ? "Current players and round scores."
+                ? hasTotalScores
+                  ? "Total scores, with the points of this round."
+                  : "Current players and round scores."
                 : "Everyone currently in this room."}
             </CardDescription>
           </div>
@@ -75,7 +85,16 @@ export function PlayersPanel({
       <CardContent className="space-y-4 py-4">
         <div className="space-y-2">
           {rankedPlayers.map((player, index) => (
-            <PlayerCard key={player.id} player={player} rank={index + 1} />
+            <PlayerCard
+              key={player.id}
+              isCurrentPlayer={player.id === currentPlayerId}
+              player={player}
+              rank={index + 1}
+              showRoundScore={
+                roomSnapshot.phase === "active_round" ||
+                roomSnapshot.phase === "round_cooldown"
+              }
+            />
           ))}
         </div>
 
@@ -98,7 +117,7 @@ export function PlayersPanel({
                 : "Start game"}
             </Button>
             <p className="text-xs leading-relaxed text-[#ded3bd]">
-              {startGameStatus === "started"
+              {startGameStatus === "started" || roomSnapshot.phase !== "lobby"
                 ? "The game has started."
                 : !isConnected
                   ? "Reconnect to realtime before starting."
@@ -118,7 +137,7 @@ export function PlayersPanel({
               />
             )}
           </div>
-        ) : (
+        ) : roomSnapshot.phase !== "lobby" ? null : (
           <div className="rounded-2xl border border-dashed border-[#9b7449]/65 bg-[#352318] p-3.5 text-sm">
             <p className="font-heading font-semibold text-[#fff1d6]">Awaiting the host’s command</p>
             <p className="mt-1 text-xs leading-5 text-[#d4c0a0]">

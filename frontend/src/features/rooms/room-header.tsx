@@ -67,16 +67,22 @@ export function RoomHeader({
           </Button>
         </div>
         <h1 className="mt-5 font-heading text-3xl font-semibold tracking-tight sm:text-4xl">
-          {roomSnapshot.phase === "lobby" ? "Game lobby" : "Game in progress"}
+          {roomSnapshot.phase === "lobby"
+            ? "Game lobby"
+            : roomSnapshot.phase === "ended"
+              ? "Game over"
+              : "Game in progress"}
         </h1>
         <p className="mt-2 text-sm leading-6 text-[#cdbb9f]/75">
           Playing as{" "}
           <span className="font-semibold text-[#f4ead7]">
             {displayName}
           </span>
-          {isCurrentPlayerHost
-            ? ". You control the game setup."
-            : ". Waiting for the host to start the game."}
+          {roomSnapshot.phase !== "lobby"
+            ? "."
+            : isCurrentPlayerHost
+              ? ". You control the game setup."
+              : ". Waiting for the host to start the game."}
         </p>
       </div>
 
@@ -84,7 +90,7 @@ export function RoomHeader({
         <StatusTile
           icon={Users}
           label="Players"
-          value={`${roomSnapshot.players.length} online`}
+          value={`${roomSnapshot.players.filter((player) => player.isConnected).length} online`}
         />
         <StatusTile
           icon={Clock}

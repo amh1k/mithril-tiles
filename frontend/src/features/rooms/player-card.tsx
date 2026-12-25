@@ -5,6 +5,8 @@ import {
   Crown,
   Palette,
   ShieldCheck,
+  WifiOff,
+  User,
   type LucideIcon,
 } from "lucide-react";
 import type { CSSProperties } from "react";
@@ -12,14 +14,24 @@ import type { CSSProperties } from "react";
 import type { RoomPlayer } from "@/features/rooms/room-state";
 
 type PlayerCardProps = {
+  isCurrentPlayer: boolean;
   player: RoomPlayer;
   rank: number;
+  showRoundScore: boolean;
 };
 
-export function PlayerCard({ player, rank }: PlayerCardProps) {
+export function PlayerCard({
+  isCurrentPlayer,
+  player,
+  rank,
+  showRoundScore,
+}: PlayerCardProps) {
+  const mainScore = player.totalScore ?? player.score;
+
   return (
     <div
-      className="player-card-enter rounded-xl border border-[#8f6a43]/55 bg-[#352318] p-3 text-[#f6e8d0] transition-[border-color,background-color,box-shadow] duration-200 hover:border-[#c19a62] hover:bg-[#3d291c] hover:shadow-sm dark:bg-[#352318] dark:text-[#f6e8d0]"
+      className="player-card-enter rounded-xl border border-[#8f6a43]/55 bg-[#352318] p-3 text-[#f6e8d0] transition-[border-color,background-color,box-shadow] duration-200 hover:border-[#c19a62] hover:bg-[#3d291c] hover:shadow-sm dark:bg-[#352318] dark:text-[#f6e8d0] data-[connected=false]:opacity-60"
+      data-connected={player.isConnected}
       style={{ "--player-index": rank - 1 } as CSSProperties}
     >
       <div className="flex items-center gap-3">
@@ -35,14 +47,22 @@ export function PlayerCard({ player, rank }: PlayerCardProps) {
           <div className="flex items-center justify-between gap-2">
             <p className="truncate text-sm font-semibold text-[#fff1d6]">{player.displayName}</p>
             <span
-              key={player.score}
-              className="score-pop inline-block text-xs font-bold text-[#d7bd89]"
-              aria-label={`${player.score} points`}
+              key={mainScore}
+              className="score-pop inline-block shrink-0 text-xs font-bold text-[#d7bd89]"
             >
-              {player.score} pts
+              {mainScore} pts
             </span>
           </div>
+          {showRoundScore && player.totalScore !== null && (
+            <p className="text-right text-[0.65rem] text-[#cdbb9f]">
+              +{player.score} this round
+            </p>
+          )}
           <div className="mt-1 flex flex-wrap gap-1.5">
+            {isCurrentPlayer && <PlayerBadge icon={User} label="You" />}
+            {!player.isConnected && (
+              <PlayerBadge icon={WifiOff} label="Reconnecting" />
+            )}
             {player.isHost && <PlayerBadge icon={Crown} label="Host" />}
             {player.isDrawer && <PlayerBadge icon={Palette} label="Drawer" />}
             <PlayerBadge
