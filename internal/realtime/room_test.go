@@ -162,6 +162,7 @@ func TestDrawStroke(t *testing.T) {
 	}
 	roomTest.mu.Lock()
 	roomTest.currentDrawer = player1
+	roomTest.RoundState = RoundStateStarted
 	roomTest.mu.Unlock()
 	roomTest.join <- joinRequest{player: player1, result: make(chan error, 1)}
 	roomTest.join <- joinRequest{player: player2, result: make(chan error, 1)}

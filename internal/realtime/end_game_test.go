@@ -15,7 +15,7 @@ import (
 
 type endGameLifecycleStub struct {
 	abandoned atomic.Int32
-	endGame func(context.Context, GameEndRequest) (*GameEndResult, error)
+	endGame   func(context.Context, GameEndRequest) (*GameEndResult, error)
 }
 
 func (s *endGameLifecycleStub) StartGame(
