@@ -101,9 +101,9 @@ describe("ChatPanel guessing", () => {
   it("closes the chat of the drawer and says why", () => {
     const { rerender } = render(panel({ isCurrentPlayerDrawer: true }));
 
-    expect(screen.getByLabelText("Chat message")).toBeDisabled();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(
-      screen.getByText(/you cannot chat until the round ends/),
+      screen.getByText(/You cannot chat while you draw/),
     ).toBeInTheDocument();
 
     rerender(panel({ isCurrentPlayerDrawer: true, phase: "round_cooldown" }));
@@ -140,7 +140,66 @@ describe("ChatPanel guessing", () => {
     );
 
     expect(screen.getByTestId("chat-message-list")).toHaveTextContent(
-      /first.*Sam guessed correctly \(\+50 pts\).*last/,
+      /first.*Sam found the word.*\+50.*last/,
+    );
+  });
+});
+
+describe("ChatPanel answers", () => {
+  it.each([
+    ["can still guess", {}, /Switch to Guess to send it/],
+    ["found the word", { hasGuessed: true }, /already found the word/],
+    ["waits for a round", { phase: "lobby" }, /while a round is running/],
+  ] as const)(
+    "keeps a guess out of the chat of a player who %s",
+    async (_name, props, reason) => {
+      const user = userEvent.setup();
+      const onSend = vi.fn(() => true);
+      render(panel({ onSend, ...props }));
+      const chatButton = screen.queryByRole("button", { name: "Chat" });
+      if (chatButton !== null) {
+        await user.click(chatButton);
+      }
+
+      const input = screen.getByLabelText("Chat message");
+      await user.type(input, "/guess gandalf{Enter}");
+
+      expect(onSend).not.toHaveBeenCalled();
+      expect(input).toHaveValue("/guess gandalf");
+      expect(screen.getByRole("status")).toHaveTextContent(reason);
+
+      await user.type(input, "!");
+      expect(screen.getByRole("status")).not.toHaveTextContent(reason);
+    },
+  );
+
+  it("still sends other commands from the chat", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn(() => true);
+    render(panel({ onSend, phase: "lobby" }));
+
+    await user.type(
+      screen.getByLabelText("Chat message"),
+      "/guessing is fun{Enter}",
+    );
+
+    expect(onSend).toHaveBeenCalledExactlyOnceWith("/guessing is fun");
+  });
+
+  it("answers a wrong guess at the guess box, not in the chat", () => {
+    render(
+      panel({
+        messages: [
+          { id: 1, text: "[Sam]: Wrong Guess\n" },
+          { id: 2, text: "Wrong Guess" },
+        ],
+        wrongGuess: { id: 2, text: "gandalf" },
+      }),
+    );
+
+    expect(screen.getAllByText(/Wrong Guess/)).toHaveLength(1);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Not “gandalf”. Only you can see this.",
     );
   });
 });

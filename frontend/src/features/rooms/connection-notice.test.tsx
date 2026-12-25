@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  BackNotice,
   ConnectionNotice,
   RoomSynchronizingPanel,
 } from "@/features/rooms/connection-notice";
@@ -9,7 +10,7 @@ import {
 function expectLeaveLink() {
   expect(
     screen.getByRole("link", { name: "Choose another room" }),
-  ).toHaveAttribute("href", "/play");
+  ).toHaveAttribute("href", "/");
 }
 
 describe("RoomSynchronizingPanel", () => {
@@ -65,5 +66,18 @@ describe("ConnectionNotice", () => {
 
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expectLeaveLink();
+  });
+});
+
+describe("BackNotice", () => {
+  it("greets a player who was away, but not one who just came", () => {
+    const { rerender } = render(<BackNotice isConnected />);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    rerender(<BackNotice isConnected={false} />);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    rerender(<BackNotice isConnected />);
+    expect(screen.getByRole("status")).toHaveTextContent("You are back");
   });
 });

@@ -1,27 +1,34 @@
 "use client";
 
-import { Send } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
-
-import { Button } from "@/components/ui/button";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+
 import type {
   RoomChatMessage,
   RoomGuessResult,
 } from "@/features/realtime/use-room-socket";
+import {
+  CORRECT_GUESS,
+  parseChatText,
+  WRONG_GUESS,
+  type ChatLine,
+} from "@/features/rooms/chat-lines";
+import { FoundSeal } from "@/features/rooms/found-seal";
+import { animate, riseIn } from "@/features/rooms/motion";
 import type { RoomPhase } from "@/features/rooms/room-state";
 import { useChatScroll } from "@/features/rooms/use-chat-scroll";
 
 /** The server refuses longer messages. */
 const MAX_MESSAGE_LENGTH = 500;
 const GUESS_COMMAND = "/guess ";
+const GUESS_PATTERN = /^\/guess(\s|$)/i;
+const MAX_SHOWN_GUESS = 40;
 
 type MessageMode = "chat" | "guess";
 
@@ -32,10 +39,19 @@ type ChatPanelProps = {
   isConnected: boolean;
   isCurrentPlayerDrawer: boolean;
   messages: RoomChatMessage[];
+  /** Told about every guess that was sent, without the command. */
+  onGuessSent?: (guess: string) => void;
   onSend: (message: string) => boolean;
   phase: RoomPhase;
   /** Changes with every round. */
   roundKey: string;
+  wrongGuess?: { id: number; text: string | null } | null;
+};
+
+type ChatEntry = {
+  id: number;
+  lines: ChatLine[];
+  result: RoomGuessResult["result"] | null;
 };
 
 export function ChatPanel({
@@ -44,9 +60,11 @@ export function ChatPanel({
   isConnected,
   isCurrentPlayerDrawer,
   messages,
+  onGuessSent,
   onSend,
   phase,
   roundKey,
+  wrongGuess = null,
 }: ChatPanelProps) {
   // Separate drafts, so that an unsent guess never ends up in the chat.
   const [chatDraft, setChatDraft] = useState("");
@@ -58,6 +76,9 @@ export function ChatPanel({
     setGuessDraft("");
     setChosenMode("guess");
   }
+  /** Set when a guess was typed into the chat, until the text changes. */
+  const [isMisplacedGuess, setIsMisplacedGuess] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   const isActiveRound = phase === "active_round";
   const isChatClosed = isActiveRound && isCurrentPlayerDrawer;
@@ -72,8 +93,21 @@ export function ChatPanel({
   const entries = useMemo(
     () =>
       [
-        ...messages.map(({ id, text }) => ({ id, result: null, text })),
-        ...guessResults.map(({ id, result }) => ({ id, result, text: null })),
+        ...messages
+          // The guess box answers these, for this player alone.
+          .filter(
+            ({ text }) => ![WRONG_GUESS, CORRECT_GUESS].includes(text.trim()),
+          )
+          .map(
+            ({ id, text }): ChatEntry => ({
+              id,
+              lines: parseChatText(text),
+              result: null,
+            }),
+          ),
+        ...guessResults.map(
+          ({ id, result }): ChatEntry => ({ id, lines: [], result }),
+        ),
       ].sort((left, right) => left.id - right.id),
     [guessResults, messages],
   );
@@ -81,148 +115,236 @@ export function ChatPanel({
     entries.map((entry) => entry.id),
   );
 
+  const lastEntryId = entries.at(-1)?.id ?? 0;
+  const shownEntryIdRef = useRef(lastEntryId);
+  useLayoutEffect(() => {
+    listRef.current
+      ?.querySelectorAll<HTMLElement>("[data-entry]")
+      .forEach((line) => {
+        if (Number(line.dataset.entry) > shownEntryIdRef.current) {
+          riseIn(line);
+        }
+      });
+    shownEntryIdRef.current = Math.max(shownEntryIdRef.current, lastEntryId);
+  }, [lastEntryId, listRef]);
+
+  const wrongGuessId = wrongGuess?.id;
+  useEffect(() => {
+    if (wrongGuessId === undefined) {
+      return;
+    }
+    const shake = animate(
+      inputRef.current,
+      ["0", "-9px", "7px", "-4px", "0"].map((x) => ({
+        transform: `translateX(${x})`,
+      })),
+      { duration: 320, easing: "ease-out" },
+    );
+    return () => shake?.cancel();
+  }, [wrongGuessId]);
+
+  // Ready to type when a round starts. On a phone this would open the keyboard
+  // over the drawing, and a focused control is never taken away.
+  useEffect(() => {
+    if (
+      canGuess &&
+      isConnected &&
+      document.activeElement === document.body &&
+      window.matchMedia?.("(hover: hover) and (min-width: 860px)").matches
+    ) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [canGuess, isConnected, roundKey]);
+
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (canSend && onSend(message)) {
+    if (!canSend) {
+      return;
+    }
+    // The server would take it as a guess, and not show it in the chat.
+    if (mode === "chat" && GUESS_PATTERN.test(message)) {
+      setIsMisplacedGuess(true);
+      return;
+    }
+    if (onSend(message)) {
+      if (mode === "guess") {
+        onGuessSent?.(message.slice(GUESS_COMMAND.length));
+      }
       setDraft("");
     }
   }
 
+  function choose(nextMode: MessageMode) {
+    setChosenMode(nextMode);
+    setIsMisplacedGuess(false);
+    inputRef.current?.focus({ preventScroll: true });
+  }
+
+  const isWarning = isMisplacedGuess || (mode === "guess" && wrongGuess !== null);
+  const note = isMisplacedGuess
+    ? canGuess
+      ? "This is a guess, so it was not sent to the chat. Switch to Guess to send it."
+      : isActiveRound && hasGuessed
+        ? "Not sent: you already found the word."
+        : "Not sent: you can only guess while a round is running."
+    : mode === "guess"
+      ? wrongGuess === null
+        ? null
+        : `${wrongGuess.text === null ? "That is not the word" : `Not “${shorten(wrongGuess.text)}”`}. Only you can see this.`
+      : canGuess
+        ? "Everyone can read this. Switch to Guess to answer."
+        : isActiveRound && hasGuessed
+          ? "You found the word! Keep it secret until the round ends."
+          : null;
+
   return (
-    <Card className="order-3 min-h-0 max-h-[36rem] gap-0 overflow-hidden border-[#9b7449]/70 bg-[#24170f] py-0 text-[#f8ecd8] shadow-[0_18px_46px_rgba(24,14,8,0.4)] lg:max-h-none">
-      <CardHeader className="border-b border-[#9b7449]/45 bg-[#1b100a] py-4">
-        <CardTitle className="text-[#fff7e7]">Chat & guesses</CardTitle>
-        <CardDescription className="text-[#d8c7aa]">
-          {isChatClosed
-            ? "Guesses and reactions appear here while you draw."
-            : canGuess
-              ? "Guess the word, or chat with the room."
-              : "Chat with everyone in the room."}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex min-h-0 flex-1 flex-col gap-3 py-4">
+    <>
+      <section
+        aria-label="Chat and guesses"
+        className="rm-feed"
+        data-flip="move"
+      >
         <div
           ref={listRef}
-          data-testid="chat-message-list"
-          className="flex min-h-[18rem] flex-1 flex-col gap-2 overflow-y-auto overscroll-contain rounded-xl border border-[#9b7449]/60 bg-[#352318] p-3 text-sm text-[#f6e8d0] shadow-[inset_0_2px_10px_rgba(16,8,4,0.35)] lg:min-h-0 dark:bg-[#352318] dark:text-[#f6e8d0]"
+          aria-label="Messages"
           aria-live="polite"
+          className="rm-log overflow-y-auto"
+          data-testid="chat-message-list"
           onScroll={onScroll}
+          role="log"
+          tabIndex={0}
         >
           {entries.length === 0 && (
-            <p className="text-[#c5b292]">
+            <p className="rm-line rm-line-system">
               {isActiveRound
                 ? "Guesses and room activity will appear here."
                 : "No chat messages yet."}
             </p>
           )}
-          {entries.map(({ id, result, text }) =>
+          {entries.map(({ id, lines, result }) =>
             result === null ? (
-              <p
-                key={`message-${id}`}
-                className="status-enter break-words whitespace-pre-wrap"
-              >
-                {text}
-              </p>
+              lines.map((line, index) => (
+                <Line key={`${id}:${index}`} entryId={id} line={line} />
+              ))
             ) : (
               <p
-                key={`guess-result-${id}`}
-                className="status-enter rounded-md border border-[#71845c]/45 bg-[#30402b] px-2 py-1.5 text-[#e8f0d5] dark:bg-[#30402b] dark:text-[#e8f0d5]"
+                key={id}
+                className="rm-line rm-line-found"
+                data-entry={id}
               >
-                <span className="font-medium">{result.display_name}</span>{" "}
-                guessed correctly (+{result.points_awarded} pts)
+                <FoundSeal />
+                <span>
+                  <b>{result.display_name}</b> found the word
+                </span>{" "}
+                <strong>+{result.points_awarded}</strong>
               </p>
             ),
           )}
         </div>
-
         {unreadCount > 0 && (
-          <Button
-            className="status-enter self-center border-[#9b7449]/65 bg-[#3a281b] text-[#f6e8d0] hover:bg-[#4a3322] dark:border-[#9b7449]/65 dark:bg-[#3a281b] dark:text-[#f6e8d0] dark:hover:bg-[#4a3322]"
-            onClick={scrollToLatest}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
+          <button className="rm-unread" onClick={scrollToLatest} type="button">
             {unreadCount} new {unreadCount === 1 ? "message" : "messages"}
-          </Button>
+          </button>
         )}
-
-        {canGuess && (
-          <div
-            aria-label="Message type"
-            className="grid grid-cols-2 gap-1 rounded-lg border border-[#9b7449]/60 bg-[#352318] p-1"
-            role="group"
-          >
-            {(["guess", "chat"] as const).map((option) => (
-              <button
-                key={option}
-                aria-pressed={mode === option}
-                className="min-h-9 touch-manipulation rounded-md text-sm font-semibold text-[#d8c7aa] transition-colors hover:text-[#fff1d6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5c982] aria-pressed:bg-[#d3b878] aria-pressed:text-[#24170f]"
-                onClick={() => setChosenMode(option)}
-                type="button"
-              >
-                {option === "guess" ? "Guess" : "Chat"}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {isActiveRound && hasGuessed && !isCurrentPlayerDrawer && (
-          <p
-            className="status-enter rounded-md border border-[#71845c]/45 bg-[#30402b] px-2 py-1.5 text-sm text-[#e8f0d5]"
-            role="status"
-          >
-            You found the word! Keep it secret until the round ends.
+        {isChatClosed && (
+          <p className="rm-closed">
+            You cannot chat while you draw. It keeps the word secret.
           </p>
         )}
+      </section>
 
-        <form className="flex gap-2" onSubmit={handleSubmit}>
-          <Input
+      {!isChatClosed && (
+        <form
+          autoComplete="off"
+          className={mode === "guess" ? "rm-bar is-guess" : "rm-bar"}
+          data-flip="move"
+          onSubmit={handleSubmit}
+        >
+          {canGuess && (
+            <div aria-label="Message type" className="rm-mode" role="group">
+              <i aria-hidden="true" />
+              {(["guess", "chat"] as const).map((option) => (
+                <button
+                  key={option}
+                  aria-pressed={mode === option}
+                  onClick={() => choose(option)}
+                  type="button"
+                >
+                  {option === "guess" ? "Guess" : "Chat"}
+                </button>
+              ))}
+            </div>
+          )}
+          <input
+            ref={inputRef}
             aria-describedby="chat-hint"
             aria-label={mode === "guess" ? "Your guess" : "Chat message"}
             autoComplete="off"
-            className="border-[#9b7449]/65 bg-[#352318] text-[#f6e8d0] placeholder:text-[#b9a689] focus-visible:border-[#d3b878] focus-visible:ring-[#d3b878]/35 disabled:bg-[#2a1d15] disabled:text-[#9d8c73] dark:bg-[#352318] dark:text-[#f6e8d0] dark:disabled:bg-[#2a1d15]"
-            disabled={!isConnected || isChatClosed}
+            className="input rm-input"
+            disabled={!isConnected}
+            enterKeyHint="send"
             maxLength={
               mode === "guess"
                 ? MAX_MESSAGE_LENGTH - GUESS_COMMAND.length
                 : MAX_MESSAGE_LENGTH
             }
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setIsMisplacedGuess(false);
+            }}
             placeholder={
               !isConnected
-                ? "Waiting for connection..."
-                : isChatClosed
-                  ? "Chat is closed while you draw"
-                  : mode === "guess"
-                    ? "Type your guess..."
-                    : "Send a message..."
+                ? "Waiting for the connection"
+                : mode === "guess"
+                  ? "What is it?"
+                  : isActiveRound
+                    ? "Chat, but keep the word secret"
+                    : "Say something to the room"
             }
-            value={isChatClosed ? "" : draft}
+            value={draft}
           />
-          <Button
-            className="border border-[#f1d59a]/55 bg-[#c89b52] text-[#21160e] hover:bg-[#e0b66f]"
+          <button
+            aria-label={mode === "guess" ? "Send guess" : "Send message"}
+            className="rm-send"
             disabled={!canSend}
-            size="icon"
             type="submit"
           >
-            <Send className="size-4" aria-hidden="true" />
-            <span className="sr-only">
-              {mode === "guess" ? "Send guess" : "Send message"}
-            </span>
-          </Button>
+            {mode === "guess" ? "Guess" : "Send"}
+          </button>
+          <p
+            className={isWarning ? "rm-note is-bad" : "rm-note"}
+            id="chat-hint"
+            role="status"
+          >
+            {note}
+          </p>
         </form>
-        <p className="text-xs text-[#c5b292] empty:hidden" id="chat-hint">
-          {isChatClosed
-            ? "You are drawing, so you cannot chat until the round ends. This keeps the word secret."
-            : canGuess && mode === "chat"
-              ? "Everyone can read this. Switch to Guess to answer."
-              : null}
-        </p>
-      </CardContent>
-    </Card>
+      )}
+    </>
   );
+}
+
+function Line({ entryId, line }: { entryId: number; line: ChatLine }) {
+  return (
+    <p className={`rm-line rm-line-${line.kind}`} data-entry={entryId}>
+      {line.kind !== "system" && (
+        <>
+          <b>
+            {line.name}
+            {line.kind === "whisper" ? " (only to you):" : ":"}
+          </b>{" "}
+        </>
+      )}
+      {line.text}
+    </p>
+  );
+}
+
+function shorten(text: string): string {
+  return text.length > MAX_SHOWN_GUESS
+    ? `${text.slice(0, MAX_SHOWN_GUESS)}…`
+    : text;
 }
 
 /** Accepts guesses typed with or without the command, and returns "" if empty. */

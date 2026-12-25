@@ -1757,6 +1757,33 @@
   font-weight: 800;
 }
 
+/* In the reading order the best comes first, on the wall it hangs in the middle. */
+.rm-banner:nth-child(2) {
+  order: -1;
+}
+
+.rm-banners[data-shared] .rm-banner {
+  order: 0;
+}
+
+.rm-you {
+  margin-top: 4px;
+  padding: 0 12px;
+  border-radius: 2px;
+  background: var(--vellum);
+  color: var(--ink);
+  font-weight: 800;
+  font-size: 16px;
+}
+
+.rm-rest small {
+  display: flex;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.1;
+  color: var(--mithril);
+}
+
 /* points in flight */
 .rm-fly {
   position: absolute;
