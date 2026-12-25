@@ -216,7 +216,9 @@ type Room struct {
 	nextSeatOrder int
 	mu            sync.Mutex
 	totalMessages int
-	startTime     time.Time
+	// Messages that only their author can see, see pretendBroadcast.
+	hiddenMessages map[principalScoreKey]int
+	startTime      time.Time
 
 	// Message history
 	messages      *RingBuffer[Message]
@@ -275,6 +277,7 @@ func buildRoom(
 		scores:          make(map[principalScoreKey]int),
 		globalScores:    make(map[principalScoreKey]PlayerFinalScore),
 		messages:        messages,
+		hiddenMessages:  make(map[principalScoreKey]int),
 		startTime:       time.Now(),
 		roomCode:        roomCode,
 		gameState:       GameStateIdle,

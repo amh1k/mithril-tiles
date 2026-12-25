@@ -67,7 +67,7 @@ func (r *Room) handleChat(chat ChatMessage) {
 	case messageAllowed:
 		r.handleBroadcast(line)
 	case messageHidden:
-		chat.from.send(line)
+		r.pretendBroadcast(chat.from, line)
 	}
 }
 
@@ -135,11 +135,15 @@ func (r *Room) handleDirectMessage(dm DirectMessage) {
 	if verdict == messageHandled {
 		return
 	}
+	reached := !recipient.tooSlow.Load()
 	if verdict == messageAllowed {
-		if !recipient.send(fmt.Sprintf("[From %s]: %s\n", dm.from.chatName(), text)) {
-			dm.from.send(fmt.Sprintf("%s could not be reached\n", recipient.name()))
-			return
-		}
+		reached = recipient.send(fmt.Sprintf("[From %s]: %s\n", dm.from.chatName(), text))
+	}
+	if !reached {
+		dm.from.send(fmt.Sprintf("%s could not be reached\n", recipient.name()))
+		return
+	}
+	if verdict == messageAllowed {
 		recipient.Mu.Lock()
 		recipient.MessagesSent++
 		recipient.Mu.Unlock()

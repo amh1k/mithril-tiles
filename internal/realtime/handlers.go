@@ -3,6 +3,7 @@ package realtime
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,25 +12,46 @@ import (
 )
 
 func (r *Room) handleBroadcast(message string) {
-	r.messageMu.Lock()
-	r.messages.Add(Message{
-		ID:      r.nextMessageID,
-		From:    systemName,
-		Content: message,
-		Channel: "global",
-	})
-	r.nextMessageID++
-	r.messageMu.Unlock()
+	r.addToHistory(message, nil)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.totalMessages++
 	for _, player := range r.connectedPlayersLocked() {
-		if player.send(message) {
-			player.Mu.Lock()
-			player.MessagesSent++
-			player.Mu.Unlock()
-		}
+		player.sendCounted(message)
+	}
+}
+
+// pretendBroadcast shows a message to its author only. Everything the author can
+// ask for afterwards looks as if everyone had received it.
+func (r *Room) pretendBroadcast(author *Player, message string) {
+	key := newPrincipalScoreKey(author.Principal)
+	r.addToHistory(message, &key)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hiddenMessages[key]++
+	author.sendCounted(message)
+}
+
+func (r *Room) addToHistory(message string, onlyFor *principalScoreKey) {
+	r.messageMu.Lock()
+	defer r.messageMu.Unlock()
+	r.messages.Add(Message{
+		ID:      r.nextMessageID,
+		From:    systemName,
+		Content: message,
+		Channel: "global",
+		onlyFor: onlyFor,
+	})
+	r.nextMessageID++
+}
+
+func (player *Player) sendCounted(message string) {
+	if player.send(message) {
+		player.Mu.Lock()
+		player.MessagesSent++
+		player.Mu.Unlock()
 	}
 }
 
@@ -42,7 +64,11 @@ func (r *Room) sendHistory(player *Player, count int) {
 	if player.Type == botPlayer {
 		return
 	}
-	messages := r.messages.Latest(count)
+	key := newPrincipalScoreKey(player.Principal)
+	messages := slices.DeleteFunc(r.messages.Latest(r.messages.Capacity()), func(message Message) bool {
+		return message.onlyFor != nil && *message.onlyFor != key
+	})
+	messages = messages[len(messages)-min(max(count, 0), len(messages)):]
 	lines := make([]string, len(messages))
 	size, first := 0, len(messages)
 	for first > 0 {
@@ -70,7 +96,7 @@ func (r *Room) sendUserList(player *Player) {
 		}
 		list += fmt.Sprintf("  - %s%s\n", p.name(), status)
 	}
-	list += fmt.Sprintf("\nTotal messages: %d\n", r.totalMessages)
+	list += fmt.Sprintf("\nTotal messages: %d\n", r.totalMessages+r.hiddenMessages[newPrincipalScoreKey(player.Principal)])
 	list += fmt.Sprintf("Uptime: %s\n", time.Since(r.startTime).Round(time.Second))
 	player.send(list)
 }
