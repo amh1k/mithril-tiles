@@ -2,6 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { PlayersPanel } from "@/features/rooms/players-panel";
+import type { RoomCode } from "@/features/rooms/room-code";
 import {
   createPlaceholderRoomSnapshot,
   type RoomPlayer,
@@ -34,16 +35,11 @@ function renderPanel(players: RoomPlayer[], phase: RoomSnapshot["phase"]) {
         errorMessage: null,
         pendingBotProfileId: null,
         removeBot: vi.fn(),
-        selectBotProfile: vi.fn(),
-        selectedBotProfileId: "",
         status: "ready",
       }}
-      canStartGame={false}
       currentPlayerId={me}
-      isConnected
       isCurrentPlayerHost={false}
-      onRetryWordPacks={vi.fn()}
-      onStartGame={vi.fn()}
+      roomCode={"ROOM01" as RoomCode}
       roomSnapshot={{
         ...createPlaceholderRoomSnapshot({
           display_name: "Frodo",
@@ -53,17 +49,12 @@ function renderPanel(players: RoomPlayer[], phase: RoomSnapshot["phase"]) {
         phase,
         players,
       }}
-      socketStatusLabel="Connected"
-      startGameError={null}
-      startGameStatus="idle"
-      wordPack={null}
-      wordPackStatus="ready"
     />,
   );
 }
 
-function card(id: "You" | "Reconnecting") {
-  const element = screen.getByText(id).closest<HTMLElement>(".player-card-enter");
+function card(state: RegExp) {
+  const element = screen.getByText(state).closest<HTMLElement>("li");
   expect(element).not.toBeNull();
   return within(element!);
 }
@@ -81,18 +72,15 @@ describe("PlayersPanel", () => {
     expect(
       screen.getAllByText(/^(Frodo|Sam)$/).map((name) => name.textContent),
     ).toEqual(["Sam", "Frodo"]);
-    expect(screen.getByText("250 pts")).toBeInTheDocument();
-    expect(screen.getByText("+10 this round")).toBeInTheDocument();
+    expect(screen.getByText("250")).toBeInTheDocument();
+    expect(screen.getByText("+10")).toBeInTheDocument();
   });
 
   it("falls back to the round score of an older server", () => {
     renderPanel([player({ score: 40 })], "active_round");
 
-    expect(screen.getByText("40 pts")).toBeInTheDocument();
-    expect(screen.queryByText(/this round/)).not.toBeInTheDocument();
-    expect(
-      screen.getByText("Current players and round scores."),
-    ).toBeInTheDocument();
+    expect(screen.getByText("40")).toBeInTheDocument();
+    expect(screen.queryByText("+40")).not.toBeInTheDocument();
   });
 
   it("marks a player who lost connection as reconnecting", () => {
@@ -104,7 +92,7 @@ describe("PlayersPanel", () => {
       "active_round",
     );
 
-    expect(card("Reconnecting").getByText("Sam")).toBeInTheDocument();
+    expect(card(/Reconnecting/).getByText("Sam")).toBeInTheDocument();
   });
 
   it("marks only the current player as you when names are equal", () => {
@@ -114,6 +102,6 @@ describe("PlayersPanel", () => {
     );
 
     expect(screen.getAllByText("Frodo")).toHaveLength(2);
-    expect(card("You").queryByText("Host")).not.toBeInTheDocument();
+    expect(card(/^You/).queryByText(/host/i)).not.toBeInTheDocument();
   });
 });

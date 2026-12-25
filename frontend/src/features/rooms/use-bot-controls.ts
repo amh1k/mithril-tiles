@@ -21,7 +21,6 @@ export function useBotControls({ enabled, roomCode }: UseBotControlsOptions) {
   const [botProfilesStatus, setBotProfilesStatus] = useState<
     "idle" | "loading" | "ready" | "failed"
   >("idle");
-  const [selectedBotProfileId, setSelectedBotProfileId] = useState("");
   const [pendingBotProfileId, setPendingBotProfileId] = useState<string | null>(null);
   const [botControlError, setBotControlError] = useState<string | null>(null);
 
@@ -37,7 +36,6 @@ export function useBotControls({ enabled, roomCode }: UseBotControlsOptions) {
       try {
         const profiles = await fetchActiveBotProfiles(controller.signal);
         setBotProfiles(profiles);
-        setSelectedBotProfileId((currentID) => currentID || profiles[0]?.id || "");
         setBotProfilesStatus("ready");
       } catch (error) {
         if (controller.signal.aborted) {
@@ -88,8 +86,6 @@ export function useBotControls({ enabled, roomCode }: UseBotControlsOptions) {
     errorMessage: botControlError,
     pendingBotProfileId,
     removeBot: handleRemoveBot,
-    selectBotProfile: setSelectedBotProfileId,
-    selectedBotProfileId,
     status: botProfilesStatus,
   };
 }
