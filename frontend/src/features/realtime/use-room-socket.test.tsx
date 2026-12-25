@@ -682,6 +682,125 @@ describe("useRoomSocket connection lifecycle", () => {
     expect(MockWebSocket.instances).toHaveLength(1);
   });
 
+  const refuseTicket = (
+    status: number,
+    body: Record<string, unknown> = {},
+  ) =>
+    vi
+      .mocked(fetch)
+      .mockImplementation(async () =>
+        Response.json({ message: "the reason", status, ...body }, { status }),
+      );
+
+  it.each([
+    [429, { code: "room_limit" }],
+    [503, { code: "server_full" }],
+    [429, { code: "rate_limited", retryAfterSeconds: 90 }],
+  ])("leaves it to the player to try again after %i %j", async (status, body) => {
+    refuseTicket(status, body);
+
+    const { result } = await renderRoom();
+    await advance(120_000);
+
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(result.current).toMatchObject({
+      canReconnect: true,
+      errorMessage: "the reason",
+      failureReason: "try_later",
+      status: "failed",
+    });
+  });
+
+  it("waits as long as the rate limit asks for", async () => {
+    refuseTicket(429, { code: "rate_limited", retryAfterSeconds: 5 });
+
+    const { result } = await renderRoom();
+    expect(result.current).toMatchObject({
+      errorMessage: "the reason",
+      status: "reconnecting",
+    });
+    await advance(4_999);
+    expect(fetch).toHaveBeenCalledOnce();
+    await advance(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  describe("while the server restarts", () => {
+    async function restartServer(roundNumber: number | null = null) {
+      const rendered = await renderRoom();
+      emit("open");
+      emit("message", snapshotMessage(roundNumber));
+      vi.mocked(fetch).mockClear();
+      emit("close", { code: 1012 });
+      return rendered;
+    }
+
+    it.each([502, 503, 504])(
+      "keeps trying for over a minute when tickets fail with %i",
+      async (status) => {
+        const { result } = await restartServer();
+        refuseTicket(status, { code: "server_error" });
+
+        await advance(60_000);
+        expect(result.current).toMatchObject({
+          errorMessage: expect.stringContaining("restarting"),
+          status: "reconnecting",
+        });
+        expect(vi.mocked(fetch).mock.calls.length).toBeLessThan(12);
+
+        vi.mocked(fetch).mockImplementation(async () => ticketResponse());
+        await advance(8_000);
+        expect(MockWebSocket.instances).toHaveLength(2);
+        emit("open");
+        emit("message", snapshotMessage());
+        expect(result.current).toMatchObject({
+          errorMessage: undefined,
+          retryAttempt: 0,
+          status: "connected",
+        });
+      },
+    );
+
+    it("falls back to the button in the end", async () => {
+      const { result } = await restartServer();
+      refuseTicket(502, { code: "server_error" });
+
+      await advance(90_000);
+      expect(result.current).toMatchObject({
+        canReconnect: true,
+        errorMessage: expect.stringContaining("not back yet"),
+        failureReason: "connection_lost",
+        status: "failed",
+      });
+
+      const requests = vi.mocked(fetch).mock.calls.length;
+      await advance(120_000);
+      expect(fetch).toHaveBeenCalledTimes(requests);
+    });
+
+    it("also waits when only the ticket tells about the restart", async () => {
+      refuseTicket(503, { code: "server_restarting" });
+
+      const { result } = await renderRoom();
+      await advance(60_000);
+
+      expect(result.current.status).toBe("reconnecting");
+    });
+
+    it("gives up early on an ordinary outage after the restart", async () => {
+      const { result } = await restartServer();
+      await advance(1_000);
+      emit("open");
+      emit("message", snapshotMessage());
+
+      refuseTicket(502, { code: "server_error" });
+      emit("close", { code: 1006 });
+      await advance(10_000);
+
+      expect(result.current.status).toBe("failed");
+    });
+  });
+
   it("ignores unknown messages and warns only in development", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { result } = await renderRoom();

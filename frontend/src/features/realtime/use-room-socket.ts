@@ -16,6 +16,7 @@ import {
 } from "@/features/realtime/protocol";
 import type { RoomCode } from "@/features/rooms/room-code";
 import { websocketTicketResponseSchema } from "@/features/rooms/tickets";
+import { apiErrorMessage, frontendApiErrorSchema } from "@/lib/api/errors";
 import { clientEnv } from "@/lib/env/client";
 
 export type RoomSocketStatus =
@@ -35,6 +36,8 @@ export type RoomSocketFailureReason =
   | "player_quit"
   | "room_closed"
   | "room_unavailable"
+  /** A refusal that does not pass within seconds, such as a full server. */
+  | "try_later"
   | "unauthorized"
   | "forbidden";
 
@@ -86,6 +89,16 @@ type UseRoomSocketOptions = {
 const DEFAULT_MAX_RETRIES = 3;
 const MAX_CHAT_MESSAGES = 100;
 const SNAPSHOT_TIMEOUT_MS = 10_000;
+/** The server closes every connection with this code when it restarts. */
+const RESTART_CLOSE_CODE = 1012;
+/** How long to keep trying by itself while the server restarts. */
+const RESTART_WINDOW_MS = 75_000;
+/** Longer waits are left to the player. */
+const MAX_RETRY_AFTER_MS = 30_000;
+const RESTART_MESSAGE =
+  "The server is restarting. You will be reconnected when it is back.";
+const RESTART_FAILED_MESSAGE =
+  "The server is not back yet. Try again in a moment.";
 const OFFLINE_MESSAGE = "You are offline. Reconnection will resume when online.";
 
 type RoomSocketFailure = {
@@ -146,7 +159,19 @@ const RECONNECTABLE_FAILURES: ReadonlySet<RoomSocketFailureReason> = new Set([
   "connection_lost",
   "session_replaced",
   "room_full",
+  "try_later",
 ]);
+
+/** A refusal that may pass by itself. */
+class TicketRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly isRestarting: boolean,
+    readonly retryAfterMs: number,
+  ) {
+    super(message);
+  }
+}
 
 class TerminalTicketError extends Error {
   constructor(readonly failure: RoomSocketFailure) {
@@ -228,6 +253,8 @@ export function useRoomSocket({
     let stopped = false;
     let latestSnapshot: RealtimeRoomSnapshot | null = null;
     let canvasRoundNumber: number | null = null;
+    /** Until when to keep trying. Null unless the server is restarting. */
+    let restartDeadline: number | null = null;
     strokeStore.replace([]);
 
     async function connect(retryAttempt: number) {
@@ -268,10 +295,15 @@ export function useRoomSocket({
           return;
         }
 
+        const isRefusal = error instanceof TicketRefusedError;
+        if (isRefusal && error.isRestarting) {
+          noteRestart();
+        }
         scheduleReconnect(
           error instanceof Error
             ? error.message
             : "The realtime ticket request failed.",
+          isRefusal ? error.retryAfterMs : 0,
         );
         return;
       }
@@ -382,6 +414,7 @@ export function useRoomSocket({
         if (parsedMessage.type === "room_snapshot") {
           clearSnapshotTimer();
           consecutiveFailures = 0;
+          restartDeadline = null;
           const nextKey = activeRoundKey(parsedMessage.snapshot);
           if (
             activeRoundKey(latestSnapshot) !== nextKey &&
@@ -458,6 +491,9 @@ export function useRoomSocket({
           stop(failure);
           return;
         }
+        if (event.code === RESTART_CLOSE_CODE) {
+          noteRestart();
+        }
         scheduleReconnect("The realtime connection closed unexpectedly.");
       });
 
@@ -468,6 +504,10 @@ export function useRoomSocket({
 
         socket.close();
       });
+    }
+
+    function noteRestart() {
+      restartDeadline ??= Date.now() + RESTART_WINDOW_MS;
     }
 
     function clearRetryTimer() {
@@ -502,7 +542,7 @@ export function useRoomSocket({
       }));
     }
 
-    function scheduleReconnect(errorMessage: string) {
+    function scheduleReconnect(errorMessage: string, minimumDelayMs = 0) {
       if (retryTimer !== undefined || closedByEffect) {
         return;
       }
@@ -516,10 +556,19 @@ export function useRoomSocket({
         return;
       }
 
-      if (consecutiveFailures >= maxRetries) {
+      const delayMs = Math.max(
+        reconnectDelayMs(consecutiveFailures + 1),
+        minimumDelayMs,
+      );
+      const canWaitForRestart =
+        restartDeadline !== null && Date.now() + delayMs <= restartDeadline;
+
+      if (consecutiveFailures >= maxRetries && !canWaitForRestart) {
+        const hasWaited = restartDeadline !== null;
+        restartDeadline = null;
         setState((currentState) => ({
           ...currentState,
-          errorMessage,
+          errorMessage: hasWaited ? RESTART_FAILED_MESSAGE : errorMessage,
           failureReason: "connection_lost",
           retryAttempt: consecutiveFailures,
           status: "failed",
@@ -531,7 +580,7 @@ export function useRoomSocket({
 
       setState((currentState) => ({
         ...currentState,
-        errorMessage,
+        errorMessage: canWaitForRestart ? RESTART_MESSAGE : errorMessage,
         retryAttempt: consecutiveFailures,
         status: "reconnecting",
       }));
@@ -539,7 +588,7 @@ export function useRoomSocket({
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
         void connect(consecutiveFailures);
-      }, reconnectDelayMs(consecutiveFailures));
+      }, delayMs);
     }
 
     function handleOffline() {
@@ -590,6 +639,7 @@ export function useRoomSocket({
 
       clearRetryTimer();
       stopped = false;
+      restartDeadline = null;
       consecutiveFailures = 0;
       void connect(0);
     };
@@ -674,7 +724,7 @@ async function requestRoomTicket(
     if (failure !== undefined) {
       throw new TerminalTicketError(failure);
     }
-    throw new Error("The realtime ticket request was rejected.");
+    throw await ticketRefusal(response);
   }
 
   const parsedResponse = websocketTicketResponseSchema.safeParse(
@@ -686,6 +736,32 @@ async function requestRoomTicket(
   }
 
   return parsedResponse.data.websocket_ticket.ticket;
+}
+
+/** Tells why there is no ticket, and whether trying again by itself helps. */
+async function ticketRefusal(response: Response): Promise<Error> {
+  const body: unknown = await response.json().catch(() => undefined);
+  const refusal = frontendApiErrorSchema.safeParse(body).data;
+  const message = apiErrorMessage(
+    body,
+    "The realtime ticket request was rejected.",
+  );
+  const retryAfterMs = (refusal?.retryAfterSeconds ?? 0) * 1_000;
+
+  // Another player has to leave first, or this one has to wait for long.
+  if (
+    refusal?.code === "room_limit" ||
+    refusal?.code === "server_full" ||
+    retryAfterMs > MAX_RETRY_AFTER_MS
+  ) {
+    return new TerminalTicketError({ message, reason: "try_later" });
+  }
+
+  return new TicketRefusedError(
+    message,
+    refusal?.code === "server_restarting",
+    retryAfterMs,
+  );
 }
 
 function createRoomSocketUrl(roomCode: RoomCode, ticket: string): string {
@@ -706,7 +782,8 @@ function warnAboutIgnoredMessage(reason: string) {
 
 function reconnectDelayMs(retryAttempt: number): number {
   const baseDelayMs = Math.min(1_000 * 2 ** (retryAttempt - 1), 8_000);
-  const jitterMs = Math.floor(Math.random() * 250);
+  // After a restart everyone comes back at once, so the waits differ a lot.
+  const jitterMs = Math.floor(Math.random() * (baseDelayMs / 2));
   return baseDelayMs + jitterMs;
 }
 
