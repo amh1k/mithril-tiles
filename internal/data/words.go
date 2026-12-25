@@ -70,6 +70,17 @@ func (m WordModel) GetRandomForGameWithTx(
 	return word, nil
 }
 
+// GetTextsWithTx returns up to limit words of a pack in random order.
+func (m WordModel) GetTextsWithTx(ctx context.Context, tx pgx.Tx, wordPackID uuid.UUID, limit int) ([]string, error) {
+	const query = `SELECT text FROM words WHERE word_pack_id = $1 ORDER BY random() LIMIT $2`
+
+	rows, err := tx.Query(ctx, query, wordPackID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // IsPackActiveWithTx reports whether a word pack exists and may be used for a
 // new game.
 func (m WordModel) IsPackActiveWithTx(

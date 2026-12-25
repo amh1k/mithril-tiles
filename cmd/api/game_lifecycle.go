@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +21,9 @@ import (
 type gameLifecycleService struct {
 	models data.Models
 }
+
+// maxBotVocabulary bounds what a room keeps in memory for its bots.
+const maxBotVocabulary = 1000
 
 func newGameLifecycleService(models data.Models) *gameLifecycleService {
 	return &gameLifecycleService{models: models}
@@ -75,6 +79,13 @@ func (s *gameLifecycleService) StartGame(
 	}
 	if err != nil {
 		return nil, fmt.Errorf("select first-round word: %w", err)
+	}
+	var botVocabulary []string
+	if slices.ContainsFunc(request.Participants, func(p data.Principal) bool { return p.IsBot() }) {
+		botVocabulary, err = s.models.Words.GetTextsWithTx(ctx, tx, request.WordPackID, maxBotVocabulary)
+		if err != nil {
+			return nil, fmt.Errorf("select words for bots: %w", err)
+		}
 	}
 
 	startedAt := time.Now()
@@ -159,10 +170,11 @@ func (s *gameLifecycleService) StartGame(
 	}
 
 	return &realtime.GamePersistenceResult{
-		Game:         game,
-		Participants: participants,
-		Round:        gameRound,
-		Word:         word.Text,
+		Game:          game,
+		Participants:  participants,
+		Round:         gameRound,
+		Word:          word.Text,
+		BotVocabulary: botVocabulary,
 	}, nil
 }
 

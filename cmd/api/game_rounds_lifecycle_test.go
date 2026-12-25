@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -256,6 +257,36 @@ func TestGameLifecyclePersistence(t *testing.T) {
 		}
 		if len(words) != 3 {
 			t.Fatalf("expected 3 different words in 3 rounds, got %d", len(words))
+		}
+	})
+
+	t.Run("bots learn the words of the pack, and only if they play", func(t *testing.T) {
+		profile := &data.BotProfile{Name: "Reader", BehaviorStyle: "fast", Difficulty: "easy", IsActive: true}
+		if err := fixture.app.models.BotProfile.Insert(profile); err != nil {
+			t.Fatal(err)
+		}
+		for roomCode, test := range map[string]struct {
+			other data.Principal
+			words []string
+		}{
+			"BOTWORD1": {*data.NewBotPrincipal(profile), []string{"castle", "planet", "river"}},
+			"BOTWORD2": {fixture.other, nil},
+		} {
+			result, err := fixture.service.StartGame(ctx, realtime.GamePersistenceRequest{
+				RoomCode:        roomCode,
+				WordPackID:      fixture.pack.ID,
+				Host:            fixture.host,
+				Participants:    []data.Principal{fixture.host, test.other},
+				Drawer:          fixture.host,
+				DurationSeconds: 30,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			slices.Sort(result.BotVocabulary)
+			if !slices.Equal(result.BotVocabulary, test.words) {
+				t.Errorf("%s: bots know %v, want %v", roomCode, result.BotVocabulary, test.words)
+			}
 		}
 	})
 

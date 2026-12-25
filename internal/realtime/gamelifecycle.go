@@ -30,6 +30,9 @@ type GamePersistenceResult struct {
 	Participants []*data.GameParticipant
 	Round        *data.GameRound
 	Word         string
+	// BotVocabulary holds words of the pack, from which bots guess without AI.
+	// It must never be sent to players.
+	BotVocabulary []string
 }
 
 // RoundStartRequest is safe to repeat: a round that was already started is
