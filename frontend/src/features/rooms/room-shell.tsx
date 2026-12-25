@@ -68,7 +68,6 @@ import { startGameResponseSchema } from "@/features/rooms/start-game";
 import {
   createPlaceholderRoomSnapshot,
   realtimeSnapshotToRoomSnapshot,
-  startGameResponseToRoomSnapshot,
   type RoomPlayer,
   type RoomSnapshot,
 } from "@/features/rooms/room-state";
@@ -77,6 +76,7 @@ import {
   wordPacksResponseSchema,
   type WordPack,
 } from "@/features/rooms/word-pack";
+import { apiErrorMessage } from "@/lib/api/errors";
 import { useRoomStore } from "@/stores/room-store";
 
 type RoomShellProps = {
@@ -209,14 +209,15 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
     }
 
     const controller = new AbortController();
-    setBotProfilesStatus("loading");
-    void fetchActiveBotProfiles(controller.signal)
-      .then((profiles) => {
+
+    async function loadBotProfiles() {
+      setBotProfilesStatus("loading");
+      try {
+        const profiles = await fetchActiveBotProfiles(controller.signal);
         setBotProfiles(profiles);
         setSelectedBotProfileId((currentID) => currentID || profiles[0]?.id || "");
         setBotProfilesStatus("ready");
-      })
-      .catch((error: unknown) => {
+      } catch (error) {
         if (controller.signal.aborted) {
           return;
         }
@@ -224,7 +225,10 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
           error instanceof Error ? error.message : "Bot profiles could not be loaded.",
         );
         setBotProfilesStatus("failed");
-      });
+      }
+    }
+
+    void loadBotProfiles();
 
     return () => controller.abort();
   }, [isCurrentPlayerHost, roomSnapshot.phase]);
@@ -556,13 +560,12 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
     }
 
     if (!response.ok) {
-      const errorBody = await response.json().catch(() => undefined);
-      const message =
-        typeof errorBody?.message === "string"
-          ? errorBody.message
-          : "The game could not be started.";
-
-      setStartGameError(message);
+      setStartGameError(
+        apiErrorMessage(
+          await response.json().catch(() => undefined),
+          "The game could not be started.",
+        ),
+      );
       setStartGameStatus("idle");
       return;
     }
@@ -579,7 +582,7 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
       return;
     }
 
-    setRoomSnapshot(startGameResponseToRoomSnapshot(parsedResponse.data));
+    // The room itself changes only through the realtime snapshot.
     setStartGameStatus("started");
   }
 
@@ -599,9 +602,8 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
       : null;
   const shouldSendDrawStrokes =
     isCurrentPlayerDrawer &&
-    (roomSnapshot.phase === "active_round" ||
-      startGameStatus === "started") &&
-      socket.status === "connected";
+    roomSnapshot.phase === "active_round" &&
+    socket.status === "connected";
 
   async function handleAddBot(botProfileId: string) {
     if (botProfileId === "") {

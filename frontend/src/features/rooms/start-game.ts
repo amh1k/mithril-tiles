@@ -31,13 +31,13 @@ const gameParticipantSchema = z.object({
   left_at: backendDateTimeSchema.nullable().optional(),
 });
 
+// The backend never sends the round's word here: the host may not be the drawer.
+// Unknown keys are stripped, so a word from an older backend stops at the BFF.
 const gameRoundSchema = z.object({
   id: z.uuid(),
   game_id: z.uuid(),
   round_number: z.number().int(),
   drawer_participant_id: z.uuid(),
-  word_id: z.uuid(),
-  word_text_snapshot: z.string(),
   status: z.string(),
   duration_seconds: z.number().int(),
   started_at: backendDateTimeSchema,

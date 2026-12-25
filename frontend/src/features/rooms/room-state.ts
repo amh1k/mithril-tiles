@@ -1,6 +1,5 @@
 import type { Principal } from "@/features/auth/schemas";
 import type { RealtimeRoomSnapshot } from "@/features/realtime/protocol";
-import type { StartGameResponse } from "@/features/rooms/start-game";
 
 export type RoomPhase = "lobby" | "active_round" | "round_cooldown" | "ended";
 
@@ -52,44 +51,6 @@ export function createPlaceholderRoomSnapshot(
   };
 }
 
-export function startGameResponseToRoomSnapshot(
-  response: StartGameResponse,
-): RoomSnapshot {
-  const drawer = response.game_participants.find(
-    (participant) => participant.id === response.round.drawer_participant_id,
-  );
-
-  return {
-    canStartGame: false,
-    drawerName: drawer?.display_name_snapshot ?? null,
-    gameId: response.game.id,
-    modeLabel: "Drawing",
-    phase: "active_round",
-    players: response.game_participants.map((participant) => ({
-      displayName: participant.display_name_snapshot,
-      id: participant.id,
-      isDrawer: participant.id === response.round.drawer_participant_id,
-      isHost: participant.is_host,
-      principalType: roomPlayerType(participant.participant_type),
-      score: 0,
-    })),
-    roundEndsAt: addSecondsToIsoDate(
-      response.round.started_at,
-      response.round.duration_seconds,
-    ),
-    roundLabel: `Round ${response.round.round_number}`,
-    roundStartedAt: response.round.started_at,
-    serverTime: null,
-  };
-}
-
-function roomPlayerType(type: string | undefined): RoomPlayer["principalType"] {
-  if (type === "user" || type === "guest" || type === "bot") {
-    return type;
-  }
-  return "guest";
-}
-
 export function realtimeSnapshotToRoomSnapshot(
   snapshot: RealtimeRoomSnapshot,
   currentPrincipalId: string,
@@ -130,10 +91,6 @@ export function realtimeSnapshotToRoomSnapshot(
     roundStartedAt: snapshot.game?.round_started_at ?? null,
     serverTime: snapshot.server_time,
   };
-}
-
-function addSecondsToIsoDate(date: string, seconds: number): string {
-  return new Date(Date.parse(date) + seconds * 1000).toISOString();
 }
 
 function roomPhaseFromRealtimeSnapshot(

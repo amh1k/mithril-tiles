@@ -546,11 +546,24 @@ describe("RoomShell", () => {
     expect(
       await screen.findByText("Game start request accepted."),
     ).toBeInTheDocument();
-    expect(screen.getAllByText(/Round 1/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Player Two")).not.toHaveLength(0);
-    expect(
-      screen.getByText("Current players and round scores."),
-    ).toBeInTheDocument();
+  });
+
+  it("waits for the realtime snapshot instead of trusting the start response", async () => {
+    const user = userEvent.setup();
+    renderRoomShell({
+      startGameResponse: {
+        json: async () => validStartGameResponse(),
+        ok: true,
+      },
+    });
+
+    await lockDefaultWordPack(user);
+    const snapshotBeforeStart = useRoomStore.getState().snapshot;
+    await user.click(screen.getByRole("button", { name: "Start game" }));
+    await screen.findByText("Game start request accepted.");
+
+    expect(useRoomStore.getState().snapshot).toBe(snapshotBeforeStart);
+    expect(screen.getByText("Game lobby")).toBeInTheDocument();
   });
 
   it("lets the host select a different word pack before starting", async () => {
@@ -580,27 +593,11 @@ describe("RoomShell", () => {
   });
 
   it("keeps canvas strokes local for non-drawers after game start", async () => {
-    const user = userEvent.setup();
-    const sendDrawStroke = vi.fn();
     renderRoomShell({
-      sendDrawStroke,
-      startGameResponse: {
-        json: async () => validStartGameResponse(),
-        ok: true,
-      },
+      roomSnapshot: activeRoundSnapshot({ drawerId: playerTwoId }),
     });
 
-    expect(drawingCanvasMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        onStroke: undefined,
-      }),
-      undefined,
-    );
-
-    await lockDefaultWordPack(user);
-    await user.click(screen.getByRole("button", { name: "Start game" }));
-    await screen.findByText("Game start request accepted.");
-
+    expect(await screen.findByText("Watching Player Two")).toBeInTheDocument();
     expect(drawingCanvasMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         disabled: true,
@@ -608,7 +605,6 @@ describe("RoomShell", () => {
       }),
       undefined,
     );
-    expect(screen.getByText("Watching Player Two")).toBeInTheDocument();
     expect(
       screen.queryByRole("group", { name: "Drawing tool" }),
     ).not.toBeInTheDocument();
@@ -619,35 +615,17 @@ describe("RoomShell", () => {
   });
 
   it("connects canvas strokes to the room socket for the drawer", async () => {
-    const user = userEvent.setup();
     const sendDrawStroke = vi.fn();
     renderRoomShell({
       drawerWord: {
         word: "Gandalf",
         round_number: 1,
       },
+      roomSnapshot: activeRoundSnapshot({ drawerId: principal.id }),
       sendDrawStroke,
-      startGameResponse: {
-        json: async () =>
-          validStartGameResponse({
-            drawerParticipantId: "550e8400-e29b-41d4-a716-446655440011",
-          }),
-        ok: true,
-      },
     });
 
-    expect(drawingCanvasMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        disabled: false,
-        onStroke: undefined,
-      }),
-      undefined,
-    );
-
-    await lockDefaultWordPack(user);
-    await user.click(screen.getByRole("button", { name: "Start game" }));
-    await screen.findByText("Game start request accepted.");
-
+    expect(await screen.findByText("Your turn to draw")).toBeInTheDocument();
     expect(drawingCanvasMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         disabled: false,
@@ -655,7 +633,6 @@ describe("RoomShell", () => {
       }),
       undefined,
     );
-    expect(screen.getByText("Your turn to draw")).toBeInTheDocument();
     expect(screen.getByText("Your word: Gandalf")).toBeInTheDocument();
     expect(
       screen.getByRole("group", { name: "Drawing tool" }),
@@ -689,6 +666,8 @@ describe("RoomShell", () => {
     renderRoomShell({
       startGameResponse: {
         json: async () => ({
+          status: 409,
+          code: "conflict",
           message: "game has already started",
         }),
         ok: false,
@@ -745,11 +724,50 @@ function mockBotProfilesResponse() {
   });
 }
 
-function validStartGameResponse({
-  drawerParticipantId = "550e8400-e29b-41d4-a716-446655440012",
+const playerTwoId = "550e8400-e29b-41d4-a716-446655440003";
+
+function activeRoundSnapshot({
+  drawerId,
 }: {
-  drawerParticipantId?: string;
-} = {}) {
+  drawerId: string;
+}): RealtimeRoomSnapshot {
+  return {
+    version: 1,
+    room_code: "ROOM01",
+    game_state: "started",
+    round_state: "started",
+    host_id: principal.id,
+    players: [
+      {
+        id: principal.id,
+        type: "guest",
+        display_name: principal.display_name,
+        score: 0,
+        is_connected: true,
+      },
+      {
+        id: playerTwoId,
+        type: "guest",
+        display_name: "Player Two",
+        score: 0,
+        is_connected: true,
+      },
+    ],
+    game: {
+      id: "550e8400-e29b-41d4-a716-446655440010",
+      word_pack_id: "550e8400-e29b-41d4-a716-446655440001",
+      round_number: 1,
+      total_rounds: 2,
+      drawer_id: drawerId,
+      round_started_at: "2026-07-07T00:00:00Z",
+      round_ends_at: "2026-07-07T00:01:00Z",
+    },
+    canvas: { revision: 0 },
+    server_time: "2026-07-07T00:00:05Z",
+  };
+}
+
+function validStartGameResponse() {
   return {
     game: {
       id: "550e8400-e29b-41d4-a716-446655440010",
@@ -787,9 +805,7 @@ function validStartGameResponse({
       id: "550e8400-e29b-41d4-a716-446655440013",
       game_id: "550e8400-e29b-41d4-a716-446655440010",
       round_number: 1,
-      drawer_participant_id: drawerParticipantId,
-      word_id: "550e8400-e29b-41d4-a716-446655440014",
-      word_text_snapshot: "castle",
+      drawer_participant_id: "550e8400-e29b-41d4-a716-446655440012",
       status: "started",
       duration_seconds: 60,
       started_at: "2026-07-07T00:00:00Z",
