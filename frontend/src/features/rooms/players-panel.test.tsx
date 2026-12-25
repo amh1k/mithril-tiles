@@ -42,6 +42,7 @@ function renderPanel(players: RoomPlayer[], phase: RoomSnapshot["phase"]) {
       currentPlayerId={me}
       isConnected
       isCurrentPlayerHost={false}
+      onRetryWordPacks={vi.fn()}
       onStartGame={vi.fn()}
       roomSnapshot={{
         ...createPlaceholderRoomSnapshot({

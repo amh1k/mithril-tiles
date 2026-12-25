@@ -103,6 +103,7 @@ function Room({ principal, roomCode }: RoomShellProps) {
   );
   const {
     confirmWordPack,
+    reload: reloadWordPacks,
     selectWordPack,
     selectedWordPackId,
     status: wordPackStatus,
@@ -164,6 +165,7 @@ function Room({ principal, roomCode }: RoomShellProps) {
           wordPacks={wordPacks}
           isHost={isCurrentPlayerHost}
           onConfirm={confirmWordPack}
+          onRetry={reloadWordPacks}
           onSelect={selectWordPack}
         />
       </main>
@@ -205,6 +207,7 @@ function Room({ principal, roomCode }: RoomShellProps) {
           currentPlayerId={principal.id}
           isConnected={socket.status === "connected"}
           isCurrentPlayerHost={isCurrentPlayerHost}
+          onRetryWordPacks={reloadWordPacks}
           onStartGame={startGame}
           roomSnapshot={roomSnapshot}
           socketStatusLabel={socketStatusLabel}

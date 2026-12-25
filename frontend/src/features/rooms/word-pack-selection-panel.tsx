@@ -7,11 +7,16 @@ import type { WordPackLoadStatus } from "@/features/rooms/use-word-packs";
 import type { WordPack } from "@/features/rooms/word-pack";
 
 type WordPackStatusProps = {
+  onRetry: () => void;
   status: WordPackLoadStatus;
   wordPack: WordPack | null;
 };
 
-export function WordPackStatus({ status, wordPack }: WordPackStatusProps) {
+export function WordPackStatus({
+  onRetry,
+  status,
+  wordPack,
+}: WordPackStatusProps) {
   if (status === "ready" && wordPack !== null) {
     return (
       <div className="status-enter rounded-xl border border-[#9b7449]/60 bg-[#352318] p-3 text-[#f6e8d0] shadow-sm dark:bg-[#352318] dark:text-[#f6e8d0]">
@@ -40,15 +45,25 @@ export function WordPackStatus({ status, wordPack }: WordPackStatusProps) {
   if (status === "failed") {
     return (
       <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
-        Word packs could not be loaded. Registered users can retry by
-        re-entering the room.
+        <p>Word packs could not be loaded.</p>
+        <Button
+          className="mt-2"
+          onClick={onRetry}
+          size="xs"
+          type="button"
+          variant="outline"
+        >
+          Try again
+        </Button>
       </div>
     );
   }
 
   return (
     <div className="rounded-xl border border-dashed border-[#9b7449]/60 bg-[#352318] p-3 text-xs font-medium text-[#d8c7aa] dark:bg-[#352318] dark:text-[#d8c7aa]">
-      Seal a word pack before the host begins the game.
+      {status === "ready"
+        ? "The host chooses the word pack for this game."
+        : "Loading word packs…"}
     </div>
   );
 }
@@ -56,6 +71,7 @@ export function WordPackStatus({ status, wordPack }: WordPackStatusProps) {
 type WordPackSelectionPanelProps = {
   isHost: boolean;
   onConfirm: () => void;
+  onRetry: () => void;
   onSelect: (wordPackId: string) => void;
   selectedWordPackId: string;
   status: WordPackLoadStatus;
@@ -65,6 +81,7 @@ type WordPackSelectionPanelProps = {
 export function WordPackSelectionPanel({
   isHost,
   onConfirm,
+  onRetry,
   onSelect,
   selectedWordPackId,
   status,
@@ -86,18 +103,17 @@ export function WordPackSelectionPanel({
     );
   }
 
-  if (status === "failed") {
+  if (status === "failed" || wordPacks.length === 0) {
     return (
-      <section className="panel-enter flex h-[calc(100vh-8rem)] min-h-[30rem] items-center justify-center rounded-3xl border border-amber-500/30 bg-amber-500/10 p-6 text-center text-amber-700 shadow-sm dark:text-amber-300">
-        Word packs could not be loaded. Re-enter the room to retry.
-      </section>
-    );
-  }
-
-  if (wordPacks.length === 0) {
-    return (
-      <section className="panel-enter flex h-[calc(100vh-8rem)] min-h-[30rem] items-center justify-center rounded-3xl border border-amber-500/30 bg-amber-500/10 p-6 text-center text-amber-700 shadow-sm dark:text-amber-300">
-        No active word packs are available.
+      <section className="panel-enter flex h-[calc(100vh-8rem)] min-h-[30rem] flex-col items-center justify-center gap-4 rounded-3xl border border-amber-500/30 bg-amber-500/10 p-6 text-center text-amber-700 shadow-sm dark:text-amber-300">
+        <p role="alert">
+          {status === "failed"
+            ? "Word packs could not be loaded."
+            : "No active word packs are available."}
+        </p>
+        <Button onClick={onRetry} type="button" variant="outline">
+          Try again
+        </Button>
       </section>
     );
   }

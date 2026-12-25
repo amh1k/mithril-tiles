@@ -56,6 +56,10 @@ function renderRoomShell({
   sendDrawStroke = vi.fn(),
   startGameResponse,
   status = "connected",
+  wordPacksResponse = () => ({
+    json: async () => ({ word_packs: wordPacks }),
+    ok: true,
+  }),
 }: {
   canReconnect?: boolean;
   drawerWord?: {
@@ -83,11 +87,13 @@ function renderRoomShell({
   sendDrawStroke?: ReturnType<typeof vi.fn>;
   startGameResponse?: unknown;
   status?: RoomSocketStatus;
+  wordPacksResponse?: () => unknown;
 } = {}) {
   routeFetch({
     finalScoresResponse,
     participantPrincipalResponses,
     startGameResponse,
+    wordPacksResponse,
   });
 
   useRoomSocketMock.mockReturnValue({
@@ -541,6 +547,34 @@ describe("RoomShell", () => {
     );
   });
 
+  it.each(["host", "guest"])("lets the %s load the word packs again", async (role) => {
+    const user = userEvent.setup();
+    let isFailing = true;
+    renderRoomShell({
+      roomSnapshot: lobbySnapshot({
+        hostId: role === "host" ? principal.id : playerTwoId,
+      }),
+      wordPacksResponse: () =>
+        isFailing
+          ? { json: async () => ({}), ok: false }
+          : { json: async () => ({ word_packs: wordPacks }), ok: true },
+    });
+    expect(
+      await screen.findByText("Word packs could not be loaded."),
+    ).toBeInTheDocument();
+
+    isFailing = false;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(
+      await screen.findByText(
+        role === "host"
+          ? "Pick the theme for this room"
+          : "The host chooses the word pack for this game.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("sends non-host players directly to the lobby", async () => {
     renderRoomShell({
       roomSnapshot: lobbySnapshot({ hostId: playerTwoId }),
@@ -785,10 +819,12 @@ function routeFetch({
   finalScoresResponse,
   participantPrincipalResponses,
   startGameResponse,
+  wordPacksResponse,
 }: {
   finalScoresResponse?: unknown;
   participantPrincipalResponses: unknown[];
   startGameResponse?: unknown;
+  wordPacksResponse: () => unknown;
 }) {
   const principalResponses = [...participantPrincipalResponses];
 
@@ -797,7 +833,7 @@ function routeFetch({
       return { json: async () => ({ bot_profiles: [] }), ok: true };
     }
     if (url === "/api/word-packs") {
-      return { json: async () => ({ word_packs: wordPacks }), ok: true };
+      return wordPacksResponse();
     }
     if (url.endsWith("/principal")) {
       return principalResponses.shift();

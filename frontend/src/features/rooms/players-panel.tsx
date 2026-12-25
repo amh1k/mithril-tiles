@@ -26,6 +26,7 @@ type PlayersPanelProps = {
   currentPlayerId: string;
   isConnected: boolean;
   isCurrentPlayerHost: boolean;
+  onRetryWordPacks: () => void;
   onStartGame: () => void;
   roomSnapshot: RoomSnapshot;
   socketStatusLabel: string;
@@ -41,6 +42,7 @@ export function PlayersPanel({
   currentPlayerId,
   isConnected,
   isCurrentPlayerHost,
+  onRetryWordPacks,
   onStartGame,
   roomSnapshot,
   socketStatusLabel,
@@ -146,7 +148,11 @@ export function PlayersPanel({
           </div>
         )}
 
-        <WordPackStatus wordPack={wordPack} status={wordPackStatus} />
+        <WordPackStatus
+          onRetry={onRetryWordPacks}
+          status={wordPackStatus}
+          wordPack={wordPack}
+        />
 
         <StartGameNotice
           errorMessage={startGameError}
