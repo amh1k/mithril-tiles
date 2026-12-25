@@ -1,0 +1,15 @@
+# The image needs only go.mod, go.sum, cmd, internal and migrations. Everything
+# else stays out, so that new files (secrets above all) are excluded by default.
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+!migrations
+
+# Never needed, wherever they are.
+**/.env*
+**/*.pem
+**/*.key
+**/*.log
+**/*_test.go
