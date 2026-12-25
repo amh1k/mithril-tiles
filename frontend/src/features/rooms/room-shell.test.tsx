@@ -752,7 +752,7 @@ describe("RoomShell", () => {
       roomSnapshot: activeRoundSnapshot({ drawerId: playerTwoId }),
     });
 
-    expect(await screen.findByText("Player Two is drawing")).toBeInTheDocument();
+    expect(await findDrawerLine("Player Two is drawing")).toBeInTheDocument();
     expect(drawingCanvasMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         disabled: true,
@@ -772,7 +772,7 @@ describe("RoomShell", () => {
     renderRoomShell({ roomSnapshot: snapshot });
 
     expect(
-      await screen.findByText(`${principal.display_name} is drawing`),
+      await findDrawerLine(`${principal.display_name} is drawing`),
     ).toBeInTheDocument();
     expect(drawingCanvasMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ disabled: true, onStroke: undefined }),
@@ -1105,4 +1105,13 @@ function validStartGameResponse() {
       ended_at: null,
     },
   };
+}
+
+/** The name is an element of its own, so the line is matched as a whole. */
+function findDrawerLine(text: string) {
+  return screen.findByText(
+    (_, element) =>
+      element?.tagName === "P" &&
+      element.textContent?.replace(/\s+/g, " ") === text,
+  );
 }

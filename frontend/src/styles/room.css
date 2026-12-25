@@ -10,7 +10,8 @@
   --talk: minmax(230px,300px);
   --talk-min: 230px;
   --below: 62px;
-  --ch: calc(var(--H) - var(--head) - 46px - 18px - var(--edge) - var(--below) - var(--gap)*3);
+  --note: 22px; /* the line below the guess box */
+  --ch: calc(var(--H) - var(--head) - 46px - 18px - var(--edge) - var(--below) - var(--note) - var(--gap)*3);
   --cw: min(calc(var(--ch)*4/3), calc(100vw - var(--side) - var(--talk-min) - var(--gap)*4 - var(--edge)*2));
   position: fixed;
   inset: 0 0 auto;
@@ -604,7 +605,7 @@
   display: grid;
   place-items: center;
   pointer-events: none;
-  animation: rm-title-out .3s ease-in 1.65s both;
+  animation: rm-title-out .3s ease-in 2s both;
 }
 
 @keyframes rm-title-out {
@@ -615,7 +616,7 @@
 }
 
 .rm-title .shield {
-  animation: rm-pin .52s cubic-bezier(.3,1.5,.5,1) backwards;
+  animation: rm-pin .52s .3s cubic-bezier(.3,1.5,.5,1) backwards;
 }
 
 @keyframes rm-pin {
@@ -626,7 +627,7 @@
 }
 
 .rm-title-in > div {
-  animation: rm-slide .48s .11s var(--ease-out) backwards;
+  animation: rm-slide .48s .41s var(--ease-out) backwards;
 }
 
 @keyframes rm-slide {
@@ -990,6 +991,7 @@
 
 /* ---------- lobby ---------- */
 .rm[data-screen=lobby] {
+  --note: 0px;
   --side: 300px;
   --talk: 316px;
   --talk-min: 316px;
@@ -1163,6 +1165,7 @@
 }
 
 .rm-botlist small {
+  text-transform: capitalize;
   font-size: 14px;
   color: var(--mithril);
 }
@@ -1451,7 +1454,12 @@
   margin-top: 18px;
 }
 
+.is-offline .rm-title {
+  visibility: hidden;
+}
+
 .rm-toast {
+  width: max-content;
   position: absolute;
   left: 50%;
   top: calc(var(--head) + 10px);
@@ -1903,6 +1911,10 @@
     font-size: 17px;
   }
 
+  .rm-round:last-child {
+    margin-right: 14px;
+  }
+
   .rm-leave {
     margin-left: 0;
   }
@@ -1969,7 +1981,17 @@
     align-self: center;
   }
 
+  /* One line for the name, so that a long one cannot push the word down. */
+  .rm-who-name {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .rm-secs {
+    right: calc(var(--edge) + 8px);
+    top: 11px;
     font-size: 27px;
   }
 

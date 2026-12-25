@@ -214,7 +214,6 @@ function RoomTable({
           drawerWord={socket.drawerWord?.word ?? null}
           foundPoints={isCurrentPlayerDrawer ? null : foundPoints}
           guesserWord={guesserWord}
-          isConnected={isConnected}
           isCurrentPlayerDrawer={isCurrentPlayerDrawer}
           isFindLive={
             ownResult !== undefined &&

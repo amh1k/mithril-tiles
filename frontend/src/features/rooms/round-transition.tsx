@@ -10,7 +10,8 @@ import { animate, EASE_IN_OUT, riseIn } from "@/features/rooms/motion";
 import type { RoomSnapshot } from "@/features/rooms/room-state";
 
 const LONG_WAIT_MS = 15_000;
-const TITLE_MS = 2_000;
+/** As long as its animation in room.css. */
+const TITLE_MS = 2_350;
 /** Later than this, the start of a round is no news any more. */
 const FRESH_ROUND_MS = 4_000;
 const LEAVING_MS = 460;

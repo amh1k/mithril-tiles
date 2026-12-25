@@ -31,7 +31,6 @@ type CanvasPanelProps = {
   /** The points for finding the word, or null while it is not found. */
   foundPoints: number | null;
   guesserWord: string | null;
-  isConnected: boolean;
   isCurrentPlayerDrawer: boolean;
   /** Whether the word was found just now, and not before this page opened. */
   isFindLive: boolean;
@@ -49,7 +48,6 @@ export function CanvasPanel({
   drawerWord,
   foundPoints,
   guesserWord,
-  isConnected,
   isCurrentPlayerDrawer,
   isFindLive,
   knownWord,
@@ -75,13 +73,20 @@ export function CanvasPanel({
       <div className="rm-sheet" data-flip="scale">
         <div className="rm-strip">
           <p className="rm-who">
-            {isPracticing
-              ? "Practice sheet"
-              : !isActiveRound
-                ? ""
-                : isCurrentPlayerDrawer
-                  ? "Your turn to draw"
-                  : `${drawerName ?? "The drawer"} is drawing`}
+            {isPracticing ? (
+              "Practice sheet"
+            ) : !isActiveRound ? (
+              ""
+            ) : isCurrentPlayerDrawer ? (
+              "Your turn to draw"
+            ) : (
+              <>
+                <span className="rm-who-name">
+                  {drawerName ?? "The drawer"}
+                </span>{" "}
+                is drawing
+              </>
+            )}
           </p>
           <div className="rm-word">
             {isActiveRound && isCurrentPlayerDrawer && drawerWord !== null && (
@@ -95,7 +100,9 @@ export function CanvasPanel({
                 key={roundStartedAt}
                 isFound={foundPoints !== null}
                 word={
-                  foundPoints === null ? guesserWord : (knownWord ?? guesserWord)
+                  foundPoints === null
+                    ? guesserWord
+                    : (knownWord ?? guesserWord)
                 }
               />
             )}
@@ -120,7 +127,7 @@ export function CanvasPanel({
             strokeStore={strokeStore}
             word={knownWord}
           />
-          {roundStart !== null && isConnected && (
+          {roundStart !== null && (
             <RoundTitle
               key={roundStart}
               drawerWord={drawerWord}
