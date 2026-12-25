@@ -41,6 +41,7 @@ type config struct {
 	}
 	realtime struct {
 		messageHistoryCapacity int
+		maxRooms               int
 		geminiAPIKey           string
 		grokAPIKey             string
 		groqAPIKey             string
@@ -80,6 +81,7 @@ func main() {
 		realtime.DefaultMessageHistoryCapacity,
 		"Maximum number of messages retained per room",
 	)
+	flag.IntVar(&cfg.realtime.maxRooms, "max-rooms", realtime.DefaultMaxRooms, "Maximum number of open rooms")
 	flag.StringVar(
 		&trustedProxies,
 		"limiter-trusted-proxies",
@@ -114,6 +116,9 @@ func main() {
 	if cfg.realtime.messageHistoryCapacity <= 0 {
 		log.Fatal("message-history-capacity must be greater than zero")
 	}
+	if cfg.realtime.maxRooms <= 0 {
+		log.Fatal("max-rooms must be greater than zero")
+	}
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	ctx := context.Background()
 	db, err := openDB(cfg, ctx)
@@ -131,6 +136,7 @@ func main() {
 		gameLifecycle,
 		cfg.realtime.messageHistoryCapacity,
 	)
+	roomManager.SetRoomLimits(cfg.realtime.maxRooms, realtime.DefaultMaxRoomsPerPerson)
 	if cfg.realtime.groqAPIKey != "" {
 		roomManager.SetGuessProvider(realtime.GroqGuessProvider{
 			APIKey: cfg.realtime.groqAPIKey,
@@ -161,6 +167,7 @@ func main() {
 		roomManager:    roomManager,
 		requestLimiter: newClientRateLimiter(cfg.limiter.rps, cfg.limiter.burst),
 	}
+	app.abandonStaleGames(ctx)
 	err = app.serve()
 	if err != nil {
 		logger.Error(err.Error())
