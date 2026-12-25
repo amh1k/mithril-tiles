@@ -61,7 +61,7 @@ func TestPersistEndGameUsesFreshContextForRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room.endGameRetry = endGameRetryPolicy{
+	room.settings.SaveRetry = RetryPolicy{
 		MaxAttempts:    2,
 		AttemptTimeout: 10 * time.Millisecond,
 		InitialBackoff: time.Millisecond,
@@ -95,7 +95,7 @@ func TestPersistEndGameStopsOnNonRetryableError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room.endGameRetry = endGameRetryPolicy{
+	room.settings.SaveRetry = RetryPolicy{
 		MaxAttempts:    4,
 		AttemptTimeout: time.Second,
 		InitialBackoff: time.Millisecond,
@@ -123,7 +123,7 @@ func TestPersistEndGameStopsAfterMaximumAttempts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room.endGameRetry = endGameRetryPolicy{
+	room.settings.SaveRetry = RetryPolicy{
 		MaxAttempts:    3,
 		AttemptTimeout: time.Second,
 		InitialBackoff: time.Millisecond,
@@ -151,7 +151,7 @@ func TestPersistEndGameStopsDuringBackoffWhenRoomCloses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room.endGameRetry = endGameRetryPolicy{
+	room.settings.SaveRetry = RetryPolicy{
 		MaxAttempts:    3,
 		AttemptTimeout: time.Second,
 		InitialBackoff: time.Hour,
@@ -226,6 +226,7 @@ func TestConcurrentHandleEndGamePersistsOnlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	room.settings.FinishedRoomLinger = time.Millisecond
 	room.broadcast = make(chan string, 1)
 	room.gameState = GameStateStarted
 	room.gameID = gameID

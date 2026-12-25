@@ -11,7 +11,6 @@ import (
 	"mithrilTiles.abdulmoiz.net/internal/data"
 )
 
-const roundDuration = 60 * time.Second
 const totalRounds = 2
 
 type GameState string
@@ -76,20 +75,6 @@ const (
 	GameRounds = 3
 	MaxPlayers = 5
 )
-
-type endGameRetryPolicy struct {
-	MaxAttempts    int
-	AttemptTimeout time.Duration
-	InitialBackoff time.Duration
-	MaxBackoff     time.Duration
-}
-
-var defaultEndGameRetryPolicy = endGameRetryPolicy{
-	MaxAttempts:    4,
-	AttemptTimeout: 3 * time.Second,
-	InitialBackoff: time.Second,
-	MaxBackoff:     8 * time.Second,
-}
 
 type AddBotCommand struct {
 	RequestedBy uuid.UUID
@@ -188,13 +173,13 @@ type Room struct {
 	done           chan struct{}
 	doneOnce       sync.Once
 	gameLifecycle  GameLifecycle
-	endGameRetry   endGameRetryPolicy
+	settings       RoomSettings
 	deleteRoom     func(roomCode string)
 	endGame        chan struct{} // differnt from done
 
 	//drawing
-	drawStroke chan DrawStroke
-	trackDrawers   map[*Player]int
+	drawStroke   chan DrawStroke
+	trackDrawers map[*Player]int
 
 	addBot          chan AddBotCommand
 	removeBot       chan RemoveBotCommand
@@ -253,6 +238,15 @@ func newRoom(
 	if gameLifecycle == nil {
 		return nil, fmt.Errorf("game lifecycle is required")
 	}
+	return buildRoom(roomCode, gameLifecycle, deleteRoom, messageHistoryCapacity)
+}
+
+func buildRoom(
+	roomCode string,
+	gameLifecycle GameLifecycle,
+	deleteRoom func(roomCode string),
+	messageHistoryCapacity int,
+) (*Room, error) {
 	messages, err := NewRingBuffer[Message](messageHistoryCapacity)
 	if err != nil {
 		return nil, fmt.Errorf("create message history: %w", err)
@@ -281,7 +275,7 @@ func newRoom(
 		currentRoundNo:  0,
 		roundInfo:       make(chan string, 20),
 		gameLifecycle:   gameLifecycle,
-		endGameRetry:    defaultEndGameRetryPolicy,
+		settings:        DefaultRoomSettings(),
 		done:            make(chan struct{}),
 		endGame:         make(chan struct{}),
 		deleteRoom:      deleteRoom,
@@ -297,46 +291,10 @@ func newRoom(
 
 	return cr, nil
 }
+
+// NewRoomUnitTest builds a room without persistence.
 func NewRoomUnitTest(roomCode string) (*Room, error) {
-	messages, err := NewRingBuffer[Message](DefaultMessageHistoryCapacity)
-	if err != nil {
-		return nil, fmt.Errorf("create message history: %w", err)
-	}
-
-	cr := &Room{
-		players:         make(map[*Player]bool),
-		join:            make(chan joinRequest),
-		leave:           make(chan *Player),
-		broadcast:       make(chan string),
-		listPlayers:     make(chan *Player),
-		startGame:       make(chan gameStartCommand),
-		gameStartDone:   make(chan gameStartCompletion, 1),
-		directMessage:   make(chan DirectMessage),
-		snapshot:        make(chan struct{}),
-		drawStroke:      make(chan DrawStroke, 256),
-		scores:          make(map[*Player]int),
-		globalScores:    make(map[principalScoreKey]PlayerFinalScore),
-		sessions:        make(map[string]*SessionInfo),
-		messages:        messages,
-		startTime:       time.Now(),
-		roomCode:        roomCode,
-		gameState:       GameStateIdle,
-		correctGuesses:  0,
-		currentRoundNo:  0,
-		roundInfo:       make(chan string, 20),
-		endGameRetry:    defaultEndGameRetryPolicy,
-		done:            make(chan struct{}),
-		addBot:          make(chan AddBotCommand, 10),
-		removeBot:       make(chan RemoveBotCommand, 10),
-		botAction:       make(chan botActionCompletion, 16),
-		submitGuess:     make(chan SubmitGuessCommand, 32),
-		drawingProvider: TemplateDrawingProvider{},
-		guessProvider:   DeterministicGuessProvider{},
-		botRuntimes:     make(map[uuid.UUID]*BotRuntime),
-	}
-
-	return cr, nil
-
+	return buildRoom(roomCode, nil, nil, DefaultMessageHistoryCapacity)
 }
 
 func (r *Room) Run() {
@@ -654,7 +612,7 @@ func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metad
 				continue
 			}
 			switch event.Type {
-				
+
 			case botEventMaskedWord:
 				fmt.Println("maksed word sent to the runtime atleast")
 				perception.MaskedWord = event.MaskedWord

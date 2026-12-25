@@ -377,7 +377,7 @@ func (r *Room) handleSnapshotRequest() {
 			RoundNumber:    r.currentRoundNo,
 			TotalRounds:    totalRounds,
 			RoundStartedAt: r.startTime,
-			RoundEndsAt:    r.startTime.Add(roundDuration),
+			RoundEndsAt:    r.startTime.Add(r.settings.RoundDuration),
 		}
 		if r.currentDrawer != nil {
 			snapshot.Game.DrawerID = r.currentDrawer.Principal.ID()
@@ -631,7 +631,7 @@ func (r *Room) endRound() {
 	// close(r.done)
 	r.broadcast <- fmt.Sprintf("Round%d has ended", r.currentRoundNo)
 	r.handleSnapshotRequest()
-	timer := time.NewTimer(2 * time.Second)
+	timer := time.NewTimer(r.settings.InterRoundPause)
 	if r.currentRoundNo == totalRounds {
 		select {
 		case r.endGame <- struct{}{}:
@@ -685,7 +685,7 @@ func (r *Room) startRound() {
 		RoundNumber:     roundNumber,
 		Drawer:          drawer.Principal,
 		Participants:    participants,
-		DurationSeconds: int(roundDuration / time.Second),
+		DurationSeconds: r.settings.roundSeconds(),
 	})
 	if err != nil {
 		fmt.Printf("failed to start round in room %s: %v\n", r.roomCode, err)
@@ -714,7 +714,7 @@ func (r *Room) startRound() {
 
 	r.handleSnapshotRequest()
 
-	time.AfterFunc(roundDuration, func() {
+	time.AfterFunc(r.settings.RoundDuration, func() {
 		select {
 		case r.roundInfo <- "end round":
 		case <-r.done:
@@ -775,7 +775,7 @@ func (r *Room) handleStartGame(command gameStartCommand) {
 				Host:             host.Principal,
 				Participants:     participants,
 				Drawer:           drawer.Principal,
-				DurationSeconds:  int(roundDuration / time.Second),
+				DurationSeconds:  r.settings.roundSeconds(),
 			},
 		)
 		completion := gameStartCompletion{
@@ -828,7 +828,7 @@ func (r *Room) handleGameStartCompleted(completion gameStartCompletion) {
 	r.handleBroadcast(fmt.Sprintf("Round%d has started", result.Round.RoundNumber))
 	r.handleSnapshotRequest()
 
-	time.AfterFunc(roundDuration, func() {
+	time.AfterFunc(r.settings.RoundDuration, func() {
 		select {
 		case r.roundInfo <- "end round":
 		case <-r.done:
@@ -861,32 +861,12 @@ func (r *Room) handleCorrectGuess(player *Player) {
 	case player.Outgoing <- "Correct Guess! Congrats":
 	default:
 	}
-	diff := time.Since(r.startTime)
-	pointsAwarded := 1
+	pointsAwarded := r.settings.pointsAfter(time.Since(r.startTime))
 	key := newPrincipalScoreKey(player.Principal)
 	finalScore := r.globalScores[key]
 	finalScore.Principal = player.Principal
-	if diff < 10*time.Second {
-		r.scores[player] += 5
-		finalScore.Points += 5
-		pointsAwarded = 5
-
-	} else if diff < 30*time.Second {
-		r.scores[player] += 3
-		finalScore.Points += 3
-		pointsAwarded = 3
-
-	} else if diff < 50*time.Second {
-		r.scores[player] += 2
-		finalScore.Points += 2
-		pointsAwarded = 2
-
-	} else {
-		r.scores[player] += 1
-		finalScore.Points += 1
-
-	}
-
+	finalScore.Points += pointsAwarded
+	r.scores[player] += pointsAwarded
 	r.globalScores[key] = finalScore
 	r.correctGuesses++
 	r.scoresMu.Unlock()
@@ -1007,7 +987,7 @@ func (r *Room) handleEndGame() {
 	case <-r.done:
 		return
 	}
-	timer := time.NewTimer(60 * time.Second)
+	timer := time.NewTimer(r.settings.FinishedRoomLinger)
 	select {
 	case <-timer.C:
 		if r.deleteRoom != nil {
@@ -1019,7 +999,7 @@ func (r *Room) handleEndGame() {
 }
 
 func (r *Room) persistEndGame(request GameEndRequest) (*GameEndResult, error) {
-	policy := r.endGameRetry.normalized()
+	policy := r.settings.SaveRetry.normalized()
 	var lastErr error
 	for attempt := 1; attempt <= policy.MaxAttempts; attempt++ {
 		select {
@@ -1123,34 +1103,4 @@ func (r *Room) setGameState(state GameState) {
 	r.mu.Lock()
 	r.gameState = state
 	r.mu.Unlock()
-}
-
-func (p endGameRetryPolicy) normalized() endGameRetryPolicy {
-	if p.MaxAttempts <= 0 {
-		p.MaxAttempts = defaultEndGameRetryPolicy.MaxAttempts
-	}
-	if p.AttemptTimeout <= 0 {
-		p.AttemptTimeout = defaultEndGameRetryPolicy.AttemptTimeout
-	}
-	if p.InitialBackoff <= 0 {
-		p.InitialBackoff = defaultEndGameRetryPolicy.InitialBackoff
-	}
-	if p.MaxBackoff <= 0 {
-		p.MaxBackoff = defaultEndGameRetryPolicy.MaxBackoff
-	}
-	if p.MaxBackoff < p.InitialBackoff {
-		p.MaxBackoff = p.InitialBackoff
-	}
-	return p
-}
-
-func (p endGameRetryPolicy) backoffAfter(failedAttempt int) time.Duration {
-	delay := p.InitialBackoff
-	for i := 1; i < failedAttempt && delay < p.MaxBackoff; i++ {
-		delay *= 2
-		if delay > p.MaxBackoff {
-			return p.MaxBackoff
-		}
-	}
-	return delay
 }

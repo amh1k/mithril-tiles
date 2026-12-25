@@ -12,6 +12,7 @@ type RoomManager struct {
 	messageHistoryCapacity int
 	guessProvider          GuessProvider
 	drawingProvider        DrawingProvider
+	roomSettings           RoomSettings
 }
 
 func NewRoomManager(gameLifecycle GameLifecycle) *RoomManager {
@@ -31,6 +32,7 @@ func NewRoomManagerWithMessageHistoryCapacity(
 		messageHistoryCapacity: messageHistoryCapacity,
 		guessProvider:          DeterministicGuessProvider{},
 		drawingProvider:        TemplateDrawingProvider{},
+		roomSettings:           DefaultRoomSettings(),
 	}
 }
 
@@ -52,6 +54,13 @@ func (rm *RoomManager) SetDrawingProvider(provider DrawingProvider) {
 	rm.drawingProvider = provider
 }
 
+// SetRoomSettings changes the timings of rooms created from now on.
+func (rm *RoomManager) SetRoomSettings(settings RoomSettings) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	rm.roomSettings = settings.withDefaults()
+}
+
 func (rm *RoomManager) GetOrCreateRoom(roomCode string) (*Room, error) {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
@@ -70,6 +79,7 @@ func (rm *RoomManager) GetOrCreateRoom(roomCode string) (*Room, error) {
 	if err != nil {
 		return nil, err
 	}
+	room.settings = rm.roomSettings
 	room.guessProvider = rm.guessProvider
 	room.drawingProvider = rm.drawingProvider
 	rm.rooms[roomCode] = room
