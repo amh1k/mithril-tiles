@@ -8,17 +8,13 @@ const buttonVariants = cva("btn", {
     variant: {
       default: "btn--vellum",
       secondary: "",
-      outline: "",
       ghost: "btn--quiet",
       destructive: "btn--danger",
     },
     size: {
       default: "",
-      xs: "btn--small",
       sm: "btn--small",
-      lg: "",
       icon: "btn--icon",
-      "icon-sm": "btn--icon",
     },
   },
   defaultVariants: {
