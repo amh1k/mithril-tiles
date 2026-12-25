@@ -2,6 +2,7 @@ package realtime
 
 import (
 	"encoding/json"
+	"regexp"
 
 	"github.com/google/uuid"
 )
@@ -20,6 +21,21 @@ type DrawStroke struct {
 	ToY       float64   `json:"to_y"`
 	Color     string    `json:"color"`
 	BrushSize float64   `json:"brush_size"`
+}
+
+const maxBrushSize = 0.2
+
+var strokeColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+// valid reports whether a stroke sent by a player can be shown to others.
+// Positions and sizes are relative to the canvas.
+func (s DrawStroke) valid() bool {
+	for _, position := range []float64{s.FromX, s.FromY, s.ToX, s.ToY} {
+		if position < 0 || position > 1 {
+			return false
+		}
+	}
+	return s.BrushSize > 0 && s.BrushSize <= maxBrushSize && strokeColor.MatchString(s.Color)
 }
 
 // canvasStroke is a stroke without its author, who is the drawer of the round.
