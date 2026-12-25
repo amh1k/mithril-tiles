@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Principal } from "@/features/auth/schemas";
 import {
   createPlaceholderRoomSnapshot,
+  rankPlayers,
   realtimeSnapshotToRoomSnapshot,
 } from "@/features/rooms/room-state";
 
@@ -36,8 +37,10 @@ describe("createPlaceholderRoomSnapshot", () => {
     ],
     roundEndsAt: null,
     roundLabel: "Lobby",
+    roundNumber: null,
     roundStartedAt: null,
     serverTime: null,
+    totalRounds: null,
   });
   });
 });
@@ -117,8 +120,10 @@ describe("realtimeSnapshotToRoomSnapshot", () => {
       ],
       roundEndsAt: "2026-07-09T10:00:20Z",
       roundLabel: "Round 1 of 2",
+      roundNumber: 1,
       roundStartedAt: "2026-07-09T10:00:00Z",
       serverTime: "2026-07-09T10:00:05Z",
+      totalRounds: 2,
     });
   });
 
@@ -149,5 +154,31 @@ describe("realtimeSnapshotToRoomSnapshot", () => {
       outcome,
       phase: "ended",
     });
+  });
+});
+
+describe("rankPlayers", () => {
+  const [frodo, sam] = createPlaceholderRoomSnapshot({
+    display_name: "Frodo",
+    id: "frodo",
+    type: "guest",
+  }).players.flatMap((player) => [
+    { ...player, score: 5, totalScore: 9 },
+    { ...player, displayName: "Sam", id: "sam", totalScore: 7 },
+  ]);
+
+  it("counts points only after they landed", () => {
+    expect(rankPlayers([sam, frodo]).map(({ id }) => id)).toEqual([
+      "frodo",
+      "sam",
+    ]);
+
+    const [first, second] = rankPlayers([sam, frodo], { frodo: 5 });
+    expect(first.id).toBe("sam");
+    expect(second).toMatchObject({ shownRoundScore: 0, shownScore: 4 });
+  });
+
+  it("does not take points away that the snapshot does not count yet", () => {
+    expect(rankPlayers([sam], { sam: 3 })[0].shownScore).toBe(7);
   });
 });
