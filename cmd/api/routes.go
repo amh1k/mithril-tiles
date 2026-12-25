@@ -9,6 +9,7 @@ import (
 func (app *application) routes() http.Handler {
 	router := httprouter.New()
 	router.HandlerFunc(http.MethodGet, "/v1/healthcheck", app.healthcheckHandler)
+	router.HandlerFunc(http.MethodGet, "/v1/readiness", app.readinessHandler)
 	router.HandlerFunc(http.MethodGet, "/v1/session", app.handleGetSession)
 	router.HandlerFunc(http.MethodDelete, "/v1/session", app.requireAuthenticatedPrincipal(app.handleDeleteSession))
 	router.HandlerFunc(http.MethodPost, "/v1/guest-sessions", app.rateLimit(app.createGuestSessionHandler))
