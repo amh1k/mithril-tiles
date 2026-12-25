@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useMemo, useRef } from "react";
 
 import { useMapPlace } from "@/components/map/use-map-place";
 import type { Principal } from "@/features/auth/schemas";
@@ -32,6 +32,7 @@ import { usePointsFlight } from "@/features/rooms/use-points-flight";
 import { useRoomEntrance } from "@/features/rooms/use-room-entrance";
 import { useRoundWord } from "@/features/rooms/use-round-word";
 import { useStartGame } from "@/features/rooms/use-start-game";
+import { useVisibleHeight } from "@/features/rooms/use-visible-height";
 import { useWordPacks } from "@/features/rooms/use-word-packs";
 
 type RoomShellProps = {
@@ -281,22 +282,6 @@ function RoomTable({
       />
     </main>
   );
-}
-
-/** Keeps the guess box above the keyboard of a phone. */
-function useVisibleHeight(roomRef: React.RefObject<HTMLElement | null>) {
-  useEffect(() => {
-    const viewport = window.visualViewport;
-    if (!viewport) {
-      return;
-    }
-
-    const fit = () =>
-      roomRef.current?.style.setProperty("--vv", `${viewport.height}px`);
-    fit();
-    viewport.addEventListener("resize", fit);
-    return () => viewport.removeEventListener("resize", fit);
-  }, [roomRef]);
 }
 
 /** The snapshot decides. Other signs count only while it says nothing final. */
