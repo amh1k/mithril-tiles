@@ -38,6 +38,9 @@ type config struct {
 		burst          int
 		enabled        bool
 		trustedProxies []netip.Prefix
+		// bffSharedSecret proves that a request comes from the website's own
+		// server, whose statement of the client address can then be trusted.
+		bffSharedSecret string
 	}
 	realtime struct {
 		messageHistoryCapacity int
@@ -52,6 +55,11 @@ type application struct {
 	wg             sync.WaitGroup
 	roomManager    *realtime.RoomManager
 	requestLimiter *clientRateLimiter
+	// accountLimiter and roomLimiter are keyed by principal, passwordLimiter by
+	// the account whose password is being tried.
+	accountLimiter  *clientRateLimiter
+	roomLimiter     *clientRateLimiter
+	passwordLimiter *clientRateLimiter
 }
 
 func main() {
@@ -110,6 +118,10 @@ func main() {
 	if err := validateLimiterConfig(cfg); err != nil {
 		log.Fatal(err)
 	}
+	cfg.limiter.bffSharedSecret = strings.TrimSpace(os.Getenv("BFF_SHARED_SECRET"))
+	if err := validateBFFSharedSecret(cfg.limiter.bffSharedSecret); err != nil {
+		log.Fatal(err)
+	}
 	if cfg.realtime.messageHistoryCapacity <= 0 {
 		log.Fatal("message-history-capacity must be greater than zero")
 	}
@@ -155,6 +167,10 @@ func main() {
 		models:         models,
 		roomManager:    roomManager,
 		requestLimiter: newClientRateLimiter(cfg.limiter.rps, cfg.limiter.burst),
+
+		accountLimiter:  newClientRateLimiter(accountLimiterRPS, accountLimiterBurst),
+		roomLimiter:     newClientRateLimiter(roomLimiterRPS, roomLimiterBurst),
+		passwordLimiter: newClientRateLimiter(passwordLimiterRPS, passwordLimiterMaxFailed),
 	}
 	app.abandonStaleGames(ctx)
 	err = app.serve()

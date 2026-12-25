@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/debug"
-	"strconv"
 	"strings"
 
 	"mithrilTiles.abdulmoiz.net/internal/data"
@@ -37,14 +36,32 @@ func (app *application) recoverPanic(next http.Handler) http.Handler {
 func (app *application) rateLimit(next http.HandlerFunc) http.HandlerFunc {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if app.config.limiter.enabled {
-			ip := clientIP(r, app.config.limiter.trustedProxies)
-			allowed, retryAfter := app.requestLimiter.allow(ip)
+			allowed, retryAfter := app.requestLimiter.allow(app.rateLimitAddress(r))
 			if !allowed {
-				w.Header().Set(
-					"Retry-After",
-					strconv.Itoa(retryAfterSeconds(retryAfter)),
-				)
-				app.rateLimitExceededResponse(w, r)
+				app.rateLimitedResponse(w, r, retryAfter)
+				return
+			}
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+// limitPrincipal limits requests per signed-in person. It must run after the
+// authentication middleware. It never uses the address, because all website
+// players can share one.
+func (app *application) limitPrincipal(
+	limiter *clientRateLimiter,
+	next http.HandlerFunc,
+) http.HandlerFunc {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if app.config.limiter.enabled {
+			principal := app.contextGetPrincipal(r)
+			allowed, retryAfter := limiter.allow(
+				string(principal.Type) + ":" + principal.ID().String(),
+			)
+			if !allowed {
+				app.rateLimitedResponse(w, r, retryAfter)
 				return
 			}
 		}

@@ -1,6 +1,10 @@
 package main
 
-import "net/http"
+import (
+	"net/http"
+	"strconv"
+	"time"
+)
 
 func (app *application) logError(r *http.Request, err error) {
 	// Log the path only: query strings can carry credentials such as WebSocket
@@ -56,4 +60,9 @@ func (app *application) invalidWebSocketTicketResponse(w http.ResponseWriter, r 
 func (app *application) rateLimitExceededResponse(w http.ResponseWriter, r *http.Request) {
 	message := "rate limit exceeded"
 	app.errorResponse(w, r, http.StatusTooManyRequests, message)
+}
+
+func (app *application) rateLimitedResponse(w http.ResponseWriter, r *http.Request, retryAfter time.Duration) {
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(retryAfter)))
+	app.rateLimitExceededResponse(w, r)
 }
