@@ -3,6 +3,7 @@ package realtime
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,59 +11,53 @@ import (
 )
 
 func (r *Room) handleBroadcast(message string) {
-	from := "system"
-	actualContent := message
 	r.messageMu.Lock()
-	msg := Message{
+	r.messages.Add(Message{
 		ID:      r.nextMessageID,
-		From:    from,
-		Content: actualContent,
+		From:    systemName,
+		Content: message,
 		Channel: "global",
-	}
+	})
 	r.nextMessageID++
-	r.messages.Add(msg)
 	r.messageMu.Unlock()
+
 	r.mu.Lock()
-	players := r.connectedPlayersLocked()
+	defer r.mu.Unlock()
 	r.totalMessages++
-	r.mu.Unlock()
-	for _, player := range players {
-		if player.Type == botPlayer {
-			// logic here for sending data to the bot
-			continue
-		}
-		select {
-		case player.Outgoing <- message:
+	for _, player := range r.connectedPlayersLocked() {
+		if player.send(message) {
 			player.Mu.Lock()
 			player.MessagesSent++
 			player.Mu.Unlock()
-		default:
-			fmt.Printf("Skipped %s (channel full)\n", player.Principal.DisplayName())
 		}
 	}
 }
 
-func (r *Room) sendHistory(player *Player, count int) {
-	if player.Conn == nil && player.Type == botPlayer {
-		return
-	}
-	r.messageMu.Lock()
-	defer r.messageMu.Unlock()
-	messages := r.messages.Latest(count)
-	historyMsg := "Recent messages:\n"
-	for _, msg := range messages {
-		historyMsg += fmt.Sprintf(" [%s]: %s\n", msg.From, msg.Content)
-	}
-	select {
-	case player.Outgoing <- historyMsg:
-	default:
-	}
+// maxHistoryBytes bounds the reply to one small /history command.
+const maxHistoryBytes = 16 << 10
 
-}
-func (r *Room) sendUserList(player *Player) {
-	if player.Conn == nil && player.Type == botPlayer {
+// sendHistory sends the latest messages that fit, oldest first. The buffer has
+// its own lock, so nothing else waits while the reply is built.
+func (r *Room) sendHistory(player *Player, count int) {
+	if player.Type == botPlayer {
 		return
 	}
+	messages := r.messages.Latest(count)
+	lines := make([]string, len(messages))
+	size, first := 0, len(messages)
+	for first > 0 {
+		message := messages[first-1]
+		line := fmt.Sprintf(" [%s]: %s\n", message.From, message.Content)
+		if size += len(line); size > maxHistoryBytes {
+			break
+		}
+		first--
+		lines[first] = line
+	}
+	player.send("Recent messages:\n" + strings.Join(lines[first:], ""))
+}
+
+func (r *Room) sendUserList(player *Player) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	list := "Users online:\n"
@@ -73,29 +68,18 @@ func (r *Room) sendUserList(player *Player) {
 		} else if p.isInactive(1 * time.Minute) {
 			status = " (idle)"
 		}
-		list += fmt.Sprintf("  - %s%s\n", p.Principal.DisplayName(), status)
+		list += fmt.Sprintf("  - %s%s\n", p.name(), status)
 	}
 	list += fmt.Sprintf("\nTotal messages: %d\n", r.totalMessages)
 	list += fmt.Sprintf("Uptime: %s\n", time.Since(r.startTime).Round(time.Second))
-
-	select {
-	case player.Outgoing <- list:
-	default:
-	}
-
+	player.send(list)
 }
 
 func (r *Room) handleDirectMessage(dm DirectMessage) {
-	if dm.toClient.Type == botPlayer && dm.toClient.Conn == nil {
-		// have to handle direct message to bot
-	}
-	select {
-	case dm.toClient.Outgoing <- dm.message:
+	if dm.toClient.send(dm.message) {
 		dm.toClient.Mu.Lock()
 		dm.toClient.MessagesSent++
 		dm.toClient.Mu.Unlock()
-	default:
-		fmt.Printf("Couldn't deliver DM to %s\n", dm.toClient.Principal.DisplayName())
 	}
 }
 
@@ -146,7 +130,7 @@ func (r *Room) broadcastSnapshotLocked() {
 		snapshot.Players = append(snapshot.Players, RoomPlayer{
 			ID:          player.Principal.ID(),
 			Type:        string(player.Principal.Type),
-			DisplayName: player.Principal.DisplayName(),
+			DisplayName: player.name(),
 			AvatarURL:   playerAvatarURL(player.Principal),
 			Score:       r.scores[key],
 			TotalScore:  r.globalScores[key].Points,
@@ -183,20 +167,6 @@ func (r *Room) broadcastSnapshotLocked() {
 	}
 }
 
-// send queues a message without blocking and reports whether it was queued.
-// Bots have no connection and receive nothing.
-func (player *Player) send(message string) bool {
-	if player.Type == botPlayer {
-		return false
-	}
-	select {
-	case player.Outgoing <- message:
-		return true
-	default:
-		return false
-	}
-}
-
 func playerAvatarURL(principal data.Principal) *string {
 	switch {
 	case principal.IsUser() && principal.User.AvatarURL != "":
@@ -213,7 +183,7 @@ func (r *Room) findPlayerByUsername(username string) (*Player, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, player := range r.connectedPlayersLocked() {
-		if player.Principal.DisplayName() == username {
+		if player.name() == username {
 			return player, nil
 		}
 
@@ -235,48 +205,36 @@ func (player *Player) isInactive(timeout time.Duration) bool {
 }
 
 func (r *Room) handleDrawStroke(stroke DrawStroke) {
-	r.mu.Lock()
-	accepted := r.RoundState == RoundStateStarted &&
-		r.currentDrawer != nil &&
-		r.currentDrawer.Principal.ID() == stroke.ActorID
-	if accepted {
-		r.strokes = append(r.strokes, stroke)
-		if len(r.strokes) > maxCanvasStrokes {
-			r.strokes = r.strokes[len(r.strokes)-maxCanvasStrokes:]
-		}
-	}
-	r.mu.Unlock()
-
-	if accepted {
-		r.broadcastStroke(stroke)
+	if r.recordStroke(stroke) {
+		r.publishStrokeToGuessers(stroke)
 	}
 }
 
-func (r *Room) broadcastStroke(stroke DrawStroke) {
-	payload := struct {
-		Type string     `json:"type"`
-		Data DrawStroke `json:"data"`
-	}{
-		Type: "draw_stroke",
-		Data: stroke,
-	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return
-	}
+// recordStroke adds a stroke to the drawing and sends it to everyone but the
+// drawer, who has already drawn it. Both happen under the lock, so a canvas_state
+// contains exactly the strokes sent before it.
+func (r *Room) recordStroke(stroke DrawStroke) bool {
 	r.mu.Lock()
-
-	players := r.connectedPlayersLocked()
-	r.mu.Unlock()
-	for _, player := range players {
-		select {
-		case player.Outgoing <- string(data):
-		default:
-
+	defer r.mu.Unlock()
+	if r.RoundState != RoundStateStarted ||
+		r.currentDrawer == nil ||
+		r.currentDrawer.Principal.ID() != stroke.ActorID {
+		return false
+	}
+	r.strokes = append(r.strokes, stroke)
+	if len(r.strokes) > maxCanvasStrokes {
+		r.strokes = r.strokes[len(r.strokes)-maxCanvasStrokes:]
+	}
+	message, err := drawStrokeMessage(stroke)
+	if err != nil {
+		return true
+	}
+	for _, player := range r.connectedPlayersLocked() {
+		if !samePlayer(player, r.currentDrawer) {
+			r.sendStrokeLocked(player, message)
 		}
 	}
-	r.publishStrokeToGuessers(stroke)
-
+	return true
 }
 
 func (r *Room) publishMaskedWordToGuessers(maskedWord string, roundNo int) {
@@ -343,15 +301,4 @@ func (r *Room) publishStrokeToGuessers(stroke DrawStroke) {
 		default:
 		}
 	}
-}
-
-func (r *Room) canJoin() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.players) >= 5 {
-		return false
-	}
-
-	return true
-
 }

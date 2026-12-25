@@ -25,6 +25,9 @@ const (
 	closeRoomClosed      websocket.StatusCode = 4004
 )
 
+// closeTooSlow asks the client to reconnect and catch up.
+const closeTooSlow websocket.StatusCode = 4008
+
 type Player struct {
 	Type         playerType
 	Conn         *websocket.Conn
@@ -38,11 +41,13 @@ type Player struct {
 	leaveOnce    sync.Once   // so that player is  unregistered only once
 	quit         atomic.Bool // left on purpose, so the seat is not held
 	replaced     atomic.Bool // a newer connection has the seat
+	tooSlow      atomic.Bool // the queue overflowed, the connection is closing
+	needsCanvas  atomic.Bool // strokes were skipped, see sendStrokeLocked
 
 	// Seat state, protected by Room.mu.
 	seatOrder      int
 	label          string // see name; set once, before the player is seated
-	disconnected   bool // seat is held for a reconnect
+	disconnected   bool   // seat is held for a reconnect
 	disconnectedAt time.Time
 	graceTimer     *time.Timer
 }

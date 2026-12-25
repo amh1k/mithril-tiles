@@ -167,8 +167,10 @@ func TestDrawStroke(t *testing.T) {
 	roomTest.join <- joinRequest{player: player1, result: make(chan error, 1)}
 	roomTest.join <- joinRequest{player: player2, result: make(chan error, 1)}
 	roomTest.drawStroke <- drawStrokeTest
-	waitForMessage(t, player1.Outgoing, string(data))
-	// waitForMessage(t, player2.Outgoing, string(data))
+	waitForMessage(t, player2.Outgoing, string(data))
+	if drainContains(player1, "draw_stroke") {
+		t.Fatal("the stroke was sent back to the drawer")
+	}
 	roomTest.close()
 }
 func TestDrawStrokeBeforeRoundDoesNotPanic(t *testing.T) {

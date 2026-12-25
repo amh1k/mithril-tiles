@@ -32,6 +32,14 @@ type canvasStroke struct {
 	BrushSize float64 `json:"brush_size"`
 }
 
+func drawStrokeMessage(stroke DrawStroke) (string, error) {
+	encoded, err := json.Marshal(struct {
+		Type string     `json:"type"`
+		Data DrawStroke `json:"data"`
+	}{Type: "draw_stroke", Data: stroke})
+	return string(encoded), err
+}
+
 func canvasStateMessage(roundNumber int, strokes []DrawStroke) (string, error) {
 	payload := struct {
 		Type string `json:"type"`
