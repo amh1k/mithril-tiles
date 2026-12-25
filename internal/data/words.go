@@ -60,6 +60,20 @@ func (m WordModel) GetRandomForPackWithTx(
 	return word, nil
 }
 
+// IsPackActiveWithTx reports whether a word pack exists and may be used for a
+// new game.
+func (m WordModel) IsPackActiveWithTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	wordPackID uuid.UUID,
+) (bool, error) {
+	const query = `SELECT EXISTS (SELECT 1 FROM word_packs WHERE id = $1 AND is_active)`
+
+	var active bool
+	err := tx.QueryRow(ctx, query, wordPackID).Scan(&active)
+	return active, err
+}
+
 func ValidateWord(v *validator.Validator, word *Word) {
 	v.Check(word.WordPackID != uuid.Nil, "word_pack_id", "must be provided")
 	v.Check(strings.TrimSpace(word.Text) != "", "text", "must be provided")

@@ -57,11 +57,21 @@ func (s *gameLifecycleService) StartGame(
 	}
 	defer tx.Rollback(ctx)
 
+	packActive, err := s.models.Words.IsPackActiveWithTx(ctx, tx, request.WordPackID)
+	if err != nil {
+		return nil, fmt.Errorf("check word pack: %w", err)
+	}
+	if !packActive {
+		return nil, realtime.ErrWordPackUnavailable
+	}
 	word, err := s.models.Words.GetRandomForPackWithTx(
 		ctx,
 		tx,
 		request.WordPackID,
 	)
+	if errors.Is(err, data.ErrRecordNotFound) {
+		return nil, realtime.ErrWordPackUnavailable
+	}
 	if err != nil {
 		return nil, fmt.Errorf("select first-round word: %w", err)
 	}

@@ -118,11 +118,16 @@ func (app *application) handleStartGame(w http.ResponseWriter, r *http.Request) 
 		app.badRequestResponse(w, r, errors.New("word_pack_id must be provided"))
 		return
 	}
-	if !app.ensureRoomCodeUnused(w, r, roomCode) {
-		return
-	}
 	if len(input.SettingsSnapshot) == 0 {
 		input.SettingsSnapshot = json.RawMessage(`{}`)
+	}
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(input.SettingsSnapshot, &settings); err != nil || settings == nil {
+		app.badRequestResponse(w, r, errors.New("settings_snapshot must be a JSON object"))
+		return
+	}
+	if !app.ensureRoomCodeUnused(w, r, roomCode) {
+		return
 	}
 	room, err := app.roomManager.GetOrCreateRoom(roomCode)
 	if err != nil {
@@ -145,6 +150,8 @@ func (app *application) handleStartGame(w http.ResponseWriter, r *http.Request) 
 			app.errorResponse(w, r, http.StatusForbidden, err.Error())
 		case errors.Is(err, realtime.ErrNotEnoughPlayers):
 			app.badRequestResponse(w, r, err)
+		case errors.Is(err, realtime.ErrWordPackUnavailable):
+			app.errorResponse(w, r, http.StatusUnprocessableEntity, err.Error())
 		case errors.Is(err, realtime.ErrGameStartInProgress),
 			errors.Is(err, realtime.ErrGameAlreadyStarted),
 			errors.Is(err, realtime.ErrRoomClosed):

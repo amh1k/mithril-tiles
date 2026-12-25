@@ -211,6 +211,28 @@ func TestGameLifecyclePersistence(t *testing.T) {
 		}
 	})
 
+	t.Run("unusable word packs are reported as such", func(t *testing.T) {
+		empty := &data.WordPack{Name: "Empty", Slug: "empty", IsActive: true}
+		inactive := &data.WordPack{Name: "Inactive", Slug: "inactive", IsActive: false}
+		for _, pack := range []*data.WordPack{empty, inactive} {
+			if err := fixture.app.models.WordPacks.Insert(pack); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := fixture.app.models.Words.Insert(&data.Word{WordPackID: inactive.ID, Text: "hidden", Difficulty: "easy"}); err != nil {
+			t.Fatal(err)
+		}
+		for name, packID := range map[string]uuid.UUID{"empty": empty.ID, "inactive": inactive.ID, "unknown": uuid.New()} {
+			_, err := fixture.service.StartGame(ctx, realtime.GamePersistenceRequest{
+				RoomCode: "NOPACK01", WordPackID: packID, Host: fixture.host,
+				Participants: []data.Principal{fixture.host, fixture.other}, Drawer: fixture.host, DurationSeconds: 30,
+			})
+			if !errors.Is(err, realtime.ErrWordPackUnavailable) {
+				t.Fatalf("%s pack: expected ErrWordPackUnavailable, got %v", name, err)
+			}
+		}
+	})
+
 	t.Run("saves for an unknown game are refused for good", func(t *testing.T) {
 		request := fixture.endRoundRequest(&data.Game{ID: uuid.New(), RoomCode: "MISSING1"}, 1)
 		if err := fixture.service.EndRound(ctx, request); !errors.Is(err, realtime.ErrSaveNotRetryable) {
