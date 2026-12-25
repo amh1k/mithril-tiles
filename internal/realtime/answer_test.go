@@ -36,3 +36,26 @@ func TestAnswerMatching(t *testing.T) {
 		}
 	}
 }
+
+func TestGuessLength(t *testing.T) {
+	for _, test := range []struct {
+		text, answer string
+		want         bool
+	}{
+		{"castle", "castle", true},
+		{"I think it's a castle", "castle", true},
+		{"I think it’s the castle's", "castle", true},
+		{"a'tower'house'river'lake'castle", "castle", false},
+		{"could it be a castle", "castle", true},
+		{"could it be a big castle", "castle", false},
+		{"tower,house.castle/river-lake+hill", "castle", false},
+		{"is it maybe an ice cream", "ice cream", true},
+		{"is it maybe a cold ice cream", "ice cream", false},
+		{"I like 🍕 a lot", "🍕", true},
+		{"🍔🍟🌭🌮🍕🍿", "🍕", false},
+	} {
+		if got := isGuessLength(test.text, test.answer); got != test.want {
+			t.Errorf("isGuessLength(%q, %q) = %t", test.text, test.answer, got)
+		}
+	}
+}

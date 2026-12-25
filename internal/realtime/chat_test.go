@@ -1,7 +1,9 @@
 package realtime
 
 import (
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -108,6 +110,131 @@ func TestTheWordCannotBeShared(t *testing.T) {
 	if score(second) != 5 {
 		t.Fatal("a private message with the word did not count as a guess")
 	}
+}
+
+func TestListsOfWordsAreNotGuesses(t *testing.T) {
+	settings := fastSettings()
+	settings.RoundDuration = time.Hour
+	settings.HintTimes = []time.Duration{time.Hour}
+	room := newRunningRoom(t, &fakeLifecycle{}, settings)
+	host, other := guest("Host"), guest("Other")
+	players := map[string]*Player{}
+	for _, principal := range []data.Principal{host, other} {
+		players[principal.DisplayName()] = join(t, room, principal)
+	}
+	if err := startGame(room, host); err != nil {
+		t.Fatal(err)
+	}
+	drawerPrincipal, guesserPrincipal := roles(room, host, other)
+	drawer, guesser := players[drawerPrincipal.DisplayName()], players[guesserPrincipal.DisplayName()]
+	scored := func() bool { return room.inspect(func() bool { return room.correctGuesses > 0 }) }
+	stats := func() string { // what the guesser can ask the server for
+		received(guesser)
+		room.sendHistory(guesser, 100)
+		room.sendUserList(guesser)
+		if err := handleCommand(t.Context(), guesser, room, "/stats"); err != nil {
+			t.Fatal(err)
+		}
+		return uptime.ReplaceAllString(received(guesser), "")
+	}
+
+	list := strings.Repeat("tower ", 59)
+	harmless, containing := list+"bridge", list+"castle"
+	received(drawer)
+	before := stats()
+	room.say(guesser, harmless)
+	if got, want := received(guesser), "["+guesser.name()+"]: "+harmless+"\n"; got != want {
+		t.Fatalf("the guesser sees %q, want %q", got, want)
+	}
+	afterHarmless := stats()
+	received(drawer)
+	room.say(guesser, containing)
+	if got, want := received(guesser), "["+guesser.name()+"]: "+containing+"\n"; got != want {
+		t.Fatalf("the guesser sees %q, want %q", got, want)
+	}
+	afterContaining := stats()
+	if scored() {
+		t.Fatal("a list of 60 words counted as a guess")
+	}
+
+	// Both messages must have changed everything in the same way.
+	line := func(text string) string { return " [system]: [" + guesser.name() + "]: " + text + "\n\n" }
+	for _, step := range []struct{ before, after, text string }{
+		{before, afterHarmless, harmless},
+		{afterHarmless, afterContaining, containing},
+	} {
+		if !strings.Contains(step.after, line(step.text)) {
+			t.Errorf("history lacks the message: %s", step.after)
+		}
+		for _, counter := range []*regexp.Regexp{totalCounter, sentCounter} {
+			if from, to := number(t, counter, step.before), number(t, counter, step.after); to != from+1 {
+				t.Errorf("%s went from %d to %d", counter, from, to)
+			}
+		}
+	}
+	room.whisper(guesser, drawer.name()+" "+containing)
+	if got, want := received(guesser), "Message sent to "+drawer.name()+"\n"; got != want {
+		t.Errorf("the guesser sees %q, want %q", got, want)
+	}
+
+	// Nobody else notices anything.
+	room.sendHistory(drawer, 100)
+	room.sendUserList(drawer)
+	view := received(drawer)
+	if strings.Contains(view, "castle") {
+		t.Errorf("the drawer sees the list: %s", view)
+	}
+	if got, want := number(t, totalCounter, view), number(t, totalCounter, afterHarmless); got != want {
+		t.Errorf("the drawer sees %d messages, want %d", got, want)
+	}
+
+	// /guess takes nothing but the word.
+	for _, text := range []string{containing, "a castle", "castle tower"} {
+		room.guess(t, guesserPrincipal, text)
+	}
+	room.listPlayers <- &Player{Type: botPlayer}
+	eventually(t, "the guesses are refused", func() bool { return strings.Count(received(guesser), "Wrong Guess") > 0 })
+	if scored() {
+		t.Fatal("/guess accepted more than the word")
+	}
+	room.guess(t, guesserPrincipal, "  CASTLE! ")
+	eventually(t, "the guess counts", scored)
+}
+
+func TestShortChatWithTheWordIsAGuess(t *testing.T) {
+	settings := fastSettings()
+	settings.RoundDuration = time.Hour
+	room := newRunningRoom(t, &fakeLifecycle{}, settings)
+	host, other := guest("Host"), guest("Other")
+	players := []*Player{join(t, room, host), join(t, room, other)}
+	if err := startGame(room, host); err != nil {
+		t.Fatal(err)
+	}
+	_, guesser := roles(room, host, other)
+	for _, player := range players {
+		if player.Principal.ID() == guesser.ID() {
+			room.say(player, "could it be a castle?")
+		}
+	}
+	if !room.inspect(func() bool { return room.correctGuesses == 1 }) {
+		t.Fatal("the guess did not count")
+	}
+}
+
+var (
+	uptime       = regexp.MustCompile(`(Uptime|Last active): .*`)
+	totalCounter = regexp.MustCompile(`Total messages: (\d+)`)
+	sentCounter  = regexp.MustCompile(`Messages sent: (\d+)`)
+)
+
+func number(t *testing.T, pattern *regexp.Regexp, text string) int {
+	t.Helper()
+	match := pattern.FindStringSubmatch(text)
+	if match == nil {
+		t.Fatalf("%s is missing in %q", pattern, text)
+	}
+	value, _ := strconv.Atoi(match[1])
+	return value
 }
 
 func TestChatDuringTheLobbyIsNotFiltered(t *testing.T) {

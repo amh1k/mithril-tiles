@@ -1,6 +1,7 @@
 package realtime
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -46,4 +47,30 @@ func mentionsAnswer(text, answer string) bool {
 		}
 	}
 	return false
+}
+
+// maxExtraGuessWords leaves room for a sentence around a guess in chat, but not
+// for a list of candidates.
+const maxExtraGuessWords = 4
+
+// isGuessLength reports whether a message that mentions the answer is short
+// enough to count as a guess.
+func isGuessLength(text, answer string) bool {
+	return wordCount(text, answer) <= wordCount(answer, answer)+maxExtraGuessWords
+}
+
+// contraction matches endings such as in "it's", which are not separate words.
+var contraction = regexp.MustCompile(`(?i)(\pL)['’](s|t|d|m|ll|re|ve)\b`)
+
+// wordCount counts symbols as words if the answer consists of symbols.
+func wordCount(text, answer string) int {
+	count := len(answerWords(contraction.ReplaceAllString(text, "$1")))
+	if len(answerWords(answer)) == 0 {
+		for _, character := range text {
+			if unicode.IsSymbol(character) || unicode.IsPunct(character) {
+				count++
+			}
+		}
+	}
+	return count
 }

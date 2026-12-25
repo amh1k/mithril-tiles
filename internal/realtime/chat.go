@@ -80,9 +80,9 @@ const (
 )
 
 // screenLocked keeps the word out of messages during a round. Someone who may
-// still guess scores with a message that contains the word. Someone who joined
-// too late to score sees their message as if it had been sent, because any other
-// reaction would confirm the word.
+// still guess scores with a short message that contains the word. If the message
+// is too long for a guess, or its author joined too late to score, they see it as
+// if it had been sent, because any other reaction would confirm the word.
 func (r *Room) screenLocked(from *Player, text string) messageVerdict {
 	switch {
 	case !r.players[from]:
@@ -101,6 +101,8 @@ func (r *Room) screenLocked(from *Player, text string) messageVerdict {
 		return messageHidden
 	case score > 0:
 		from.send("You already guessed the word. Please keep it secret until the round ends.\n")
+	case !isGuessLength(text, r.currentWord):
+		return messageHidden
 	default:
 		r.awardGuessLocked(from)
 	}
