@@ -146,6 +146,7 @@ function Room({ principal, roomCode }: RoomShellProps) {
       <RoomSynchronizingPanel
         errorMessage={socket.errorMessage}
         onReconnect={socket.canReconnect ? socket.reconnect : undefined}
+        retryAttempt={socket.retryAttempt}
         socketStatus={socket.status}
       />
     );

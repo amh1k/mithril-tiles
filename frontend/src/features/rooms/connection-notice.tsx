@@ -1,57 +1,94 @@
 "use client";
 
 import { CircleAlert, LoaderCircle, Wifi, WifiOff } from "lucide-react";
+import Link from "next/link";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import type { RoomSocketStatus } from "@/features/realtime/use-room-socket";
 
+const SYNCHRONIZING_MESSAGES: Record<RoomSocketStatus, string> = {
+  closed: "The connection to the room is closed.",
+  connected: "Connected. Waiting for the players and the state of the game…",
+  connecting: "Connecting to the room…",
+  failed: "The room could not be entered.",
+  idle: "Preparing to enter the room…",
+  reconnecting: "The room did not answer yet. Trying again…",
+  requesting_ticket: "Asking the server to let you in…",
+};
+
+type RoomSynchronizingPanelProps = {
+  errorMessage?: string;
+  /** Given only when trying again by hand can help. */
+  onReconnect?: () => void;
+  retryAttempt: number;
+  socketStatus: RoomSocketStatus;
+};
+
+/** Stands in for the room until the first snapshot arrives. */
 export function RoomSynchronizingPanel({
   errorMessage,
   onReconnect,
+  retryAttempt,
   socketStatus,
-}: {
-  errorMessage?: string;
-  onReconnect?: () => void;
-  socketStatus: RoomSocketStatus;
-}) {
+}: RoomSynchronizingPanelProps) {
+  const hasFailed = socketStatus === "failed";
+
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 py-6 sm:px-6">
       <section className="panel-enter flex h-[calc(100vh-8rem)] min-h-[30rem] items-center justify-center rounded-3xl border border-[#946440]/60 bg-[#2b1e12]/85 p-6 text-center text-[#f4ead7] shadow-[0_18px_42px_rgba(43,30,18,0.3)]">
         <div className="max-w-md">
-          <LoaderCircle
-            className="mx-auto size-9 animate-spin text-[#bba88d]"
-            aria-hidden="true"
-          />
+          {hasFailed ? (
+            <CircleAlert
+              className="mx-auto size-9 text-[#f0c39b]"
+              aria-hidden="true"
+            />
+          ) : (
+            <LoaderCircle
+              className="mx-auto size-9 animate-spin text-[#bba88d]"
+              aria-hidden="true"
+            />
+          )}
           <p className="mt-5 text-xs font-semibold uppercase tracking-[0.25em] text-[#d7bd89]">
             Entering the room
           </p>
-          <h1 className="mt-2 text-3xl font-semibold">Reading the room</h1>
-          <p className="mt-3 text-sm leading-6 text-[#f4ead7]/85">
-            Waiting for the fellowship, host, and game state to be confirmed.
-          </p>
-          {socketStatus === "failed" && (
+          <h1 className="mt-2 text-3xl font-semibold">
+            {hasFailed ? "Could not enter the room" : "Reading the room"}
+          </h1>
+          {hasFailed ? (
             <p
-              className="mt-4 text-sm font-medium text-[#f0c39b]"
+              className="mt-3 text-sm font-medium leading-6 text-[#f0c39b]"
               role="alert"
             >
-              {errorMessage ??
-                "The room state could not be loaded. Re-enter the room to try again."}
+              {errorMessage ?? SYNCHRONIZING_MESSAGES.failed}
+            </p>
+          ) : (
+            <p
+              className="mt-3 text-sm leading-6 text-[#f4ead7]/85"
+              role="status"
+            >
+              {SYNCHRONIZING_MESSAGES[socketStatus]}
+              {retryAttempt > 0 && ` Attempt ${retryAttempt}.`}
             </p>
           )}
-          {socketStatus === "failed" && onReconnect !== undefined && (
-            <Button
-              className="mt-4"
-              onClick={onReconnect}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              Reconnect
-            </Button>
-          )}
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            {hasFailed && onReconnect !== undefined && (
+              <Button onClick={onReconnect} type="button" variant="outline">
+                Reconnect
+              </Button>
+            )}
+            <LeaveLink />
+          </div>
         </div>
       </section>
     </main>
+  );
+}
+
+function LeaveLink() {
+  return (
+    <Link className={buttonVariants({ variant: "outline" })} href="/play">
+      Choose another room
+    </Link>
   );
 }
 
@@ -147,17 +184,14 @@ export function ConnectionNotice({
             {errorMessage ??
               "Chat and drawing are unavailable. Refresh the page to try again."}
           </p>
-          {onReconnect !== undefined && (
-            <Button
-              className="mt-2"
-              onClick={onReconnect}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              Reconnect
-            </Button>
-          )}
+          <div className="mt-2 flex flex-wrap gap-2">
+            {onReconnect !== undefined && (
+              <Button onClick={onReconnect} type="button" variant="outline">
+                Reconnect
+              </Button>
+            )}
+            <LeaveLink />
+          </div>
         </div>
       </div>
     );
