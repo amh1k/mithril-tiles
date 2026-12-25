@@ -1,19 +1,20 @@
 "use client";
 
+import { useState } from "react";
 
-import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
 import type { BotProfile } from "@/features/rooms/bot-profiles";
 import type { RoomPlayer } from "@/features/rooms/room-state";
+
+/** The server gives a room this many seats. */
+const MAX_PLAYERS = 5;
 
 type BotLobbyControlsProps = {
   botProfiles: BotProfile[];
   errorMessage: string | null;
   onAdd: (botProfileId: string) => void;
-  onRemove: (botProfileId: string) => void;
-  onSelect: (botProfileId: string) => void;
   pendingBotProfileId: string | null;
   players: RoomPlayer[];
-  selectedBotProfileId: string;
   status: "idle" | "loading" | "ready" | "failed";
 };
 
@@ -21,72 +22,68 @@ export function BotLobbyControls({
   botProfiles,
   errorMessage,
   onAdd,
-  onRemove,
-  onSelect,
   pendingBotProfileId,
   players,
-  selectedBotProfileId,
   status,
 }: BotLobbyControlsProps) {
-  const roomBotIDs = new Set(
-    players.filter((player) => player.principalType === "bot").map((player) => player.id),
+  const [isOpen, setIsOpen] = useState(false);
+  const freeSeats = MAX_PLAYERS - players.length;
+  const seatedIds = new Set(players.map((player) => player.id));
+  const available = botProfiles.filter(
+    (profile) => !seatedIds.has(profile.id),
   );
-  const availableProfiles = botProfiles.filter((profile) => !roomBotIDs.has(profile.id));
-  const roomBots = players.filter((player) => player.principalType === "bot");
-  const isPending = pendingBotProfileId !== null;
-  const selectedAvailableProfileId = availableProfiles.some(
-    (profile) => profile.id === selectedBotProfileId,
-  )
-    ? selectedBotProfileId
-    : (availableProfiles[0]?.id ?? "");
 
   return (
-    <div className="space-y-2.5 border-t border-[#bba88d]/15 pt-3">
-      <p className="text-[0.65rem] font-bold uppercase tracking-[0.18em] text-[#a98d63]">Bot retainers</p>
-      <div className="flex gap-2">
-        <select
-          aria-label="Bot profile"
-          className="h-9 min-w-0 flex-1 rounded-lg border border-[#c89b52]/60 bg-[#3a281b] px-2 text-sm font-medium text-[#f6e8d0] outline-none focus:border-[#e0b66f] focus:ring-2 focus:ring-[#c89b52]/30"
-          disabled={status !== "ready" || isPending || availableProfiles.length === 0}
-          onChange={(event) => onSelect(event.target.value)}
-          value={selectedAvailableProfileId}
-        >
-          {availableProfiles.length === 0 ? (
-            <option value="">No bots available</option>
-          ) : (
-            availableProfiles.map((profile) => (
-              <option key={profile.id} value={profile.id}>
-                {profile.name} ({profile.difficulty})
-              </option>
-            ))
-          )}
-        </select>
-        <Button
-          className="border border-[#f1d59a]/55 bg-[#c89b52] font-semibold text-[#21160e] hover:bg-[#e0b66f]"
-          disabled={isPending || selectedAvailableProfileId === "" || status !== "ready"}
-          onClick={() => onAdd(selectedAvailableProfileId)}
-          size="sm"
+    <div className="rm-bots">
+      <p>{seatsLabel(freeSeats)}</p>
+      {freeSeats > 0 && (
+        <button
+          aria-expanded={isOpen}
+          className="btn btn--quiet rm-addbot"
+          onClick={() => setIsOpen(!isOpen)}
           type="button"
         >
-          {pendingBotProfileId === selectedAvailableProfileId ? "Adding..." : "Add bot"}
-        </Button>
-      </div>
-      {status === "loading" && <p className="text-xs text-[#cdbb9f]/65">Consulting the bot roster...</p>}
-      {errorMessage !== null && <p className="text-xs text-[#f0c39b]">{errorMessage}</p>}
-      {roomBots.map((bot) => (
-        <div key={bot.id} className="flex items-center justify-between gap-2 rounded-lg border border-[#bba88d]/15 bg-[#bba88d]/5 px-2.5 py-2 text-sm">
-          <span className="truncate text-[#e4d4bc]">{bot.displayName}</span>
-          <Button
-            className="border border-[#c46f64]/55 bg-[#4a1f1b] text-[#ffd9d4] hover:bg-[#642b25]"
-            disabled={isPending}
-            onClick={() => onRemove(bot.id)}
-            size="xs"
-            type="button"
-          >
-            {pendingBotProfileId === bot.id ? "Removing..." : "Remove"}
-          </Button>
-        </div>
-      ))}
+          <Icon name="bot" />
+          {isOpen ? "Close bot list" : "Add a bot"}
+        </button>
+      )}
+      {freeSeats > 0 && isOpen && available.length > 0 && (
+        <ul aria-label="Bots" className="rm-botlist">
+          {available.map((profile) => (
+            <li key={profile.id}>
+              <button
+                aria-label={`Add ${profile.name}, ${profile.difficulty}`}
+                disabled={pendingBotProfileId !== null}
+                onClick={() => onAdd(profile.id)}
+                type="button"
+              >
+                <b>{profile.name}</b>
+                <small>
+                  {pendingBotProfileId === profile.id
+                    ? "Adding…"
+                    : profile.difficulty}
+                </small>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {isOpen && status === "loading" && <p>Looking for bots…</p>}
+      {isOpen && status === "ready" && available.length === 0 && (
+        <p>No bots are available.</p>
+      )}
+      {errorMessage !== null && (
+        <p className="rm-bad" role="alert">
+          {errorMessage}
+        </p>
+      )}
     </div>
   );
+}
+
+function seatsLabel(freeSeats: number): string {
+  if (freeSeats <= 0) {
+    return "All seats are taken.";
+  }
+  return freeSeats === 1 ? "One seat is free." : `${freeSeats} seats are free.`;
 }

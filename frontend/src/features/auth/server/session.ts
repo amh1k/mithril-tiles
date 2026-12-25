@@ -72,7 +72,9 @@ export async function lookupSession(
   };
 }
 
-export async function redirectAuthenticatedPrincipal(): Promise<void> {
+export async function redirectAuthenticatedPrincipal(
+  destination: string,
+): Promise<void> {
   const token = await getSessionToken();
   if (!token) {
     return;
@@ -80,6 +82,6 @@ export async function redirectAuthenticatedPrincipal(): Promise<void> {
 
   const session = await lookupSession(token);
   if (session.ok) {
-    redirect("/play");
+    redirect(destination);
   }
 }

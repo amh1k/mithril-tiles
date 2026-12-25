@@ -1,52 +1,6 @@
-import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
-import {
-  Card,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { lookupSession } from "@/features/auth/server/session";
-import { RoomEntry } from "@/features/rooms/room-entry";
-import { getSessionToken } from "@/lib/auth/session-cookie";
-
-export const metadata: Metadata = {
-  title: "Play | Mithril Tiles",
-};
-
-export default async function PlayPage() {
-  const token = await getSessionToken();
-
-  if (!token) {
-    redirect("/login");
-  }
-
-  const session = await lookupSession(token);
-
-  if (!session.ok) {
-    if (session.error.status === 401) {
-      redirect("/login");
-    }
-
-    return (
-      <main className="flex flex-1 items-center justify-center px-4 py-12">
-        <Card className="w-full max-w-xl">
-          <CardHeader>
-            <CardTitle className="text-xl">
-              Session verification unavailable
-            </CardTitle>
-            <CardDescription>
-              Your session could not be verified right now. Please try again
-              shortly.
-            </CardDescription>
-          </CardHeader>
-        </Card>
-      </main>
-    );
-  }
-
-  return (
-    <RoomEntry displayName={session.principal.display_name} />
-  );
+/** Kept for old links: home is the way in for everyone. */
+export default function PlayPage() {
+  redirect("/");
 }

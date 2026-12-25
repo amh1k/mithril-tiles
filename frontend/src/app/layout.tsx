@@ -1,28 +1,32 @@
-import type { Metadata } from "next";
-import { Alegreya, Cinzel, Geist_Mono } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+import { Alegreya_Sans, Grenze_Gotisch } from "next/font/google";
+
 import { SiteHeader } from "@/components/layout/site-header";
+import { MapStage } from "@/components/map/map-stage";
 import "./globals.css";
 import { Providers } from "./providers";
 
-const alegreya = Alegreya({
-  variable: "--font-alegreya",
+const grenzeGotisch = Grenze_Gotisch({
+  variable: "--font-grenze",
   subsets: ["latin"],
 });
 
-const cinzel = Cinzel({
-  variable: "--font-cinzel",
+const alegreyaSans = Alegreya_Sans({
+  variable: "--font-alegreya-sans",
   subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
+  weight: ["400", "500", "700", "800"],
 });
 
 export const metadata: Metadata = {
   title: "Mithril Tiles",
   description:
     "A real-time multiplayer drawing and guessing game.",
+};
+
+export const viewport: Viewport = {
+  themeColor: "#0d1733",
+  // Keeps the guess box above the on-screen keyboard.
+  interactiveWidget: "resizes-content",
 };
 
 export default function RootLayout({
@@ -33,10 +37,11 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${alegreya.variable} ${cinzel.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${grenzeGotisch.variable} ${alegreyaSans.variable} h-full antialiased`}
       suppressHydrationWarning
     >
-      <body className="min-h-full flex flex-col">
+      <body className="flex min-h-full flex-col">
+        <MapStage />
         <Providers>
           <SiteHeader />
           {children}

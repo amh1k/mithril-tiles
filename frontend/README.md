@@ -54,7 +54,8 @@ Set the last two together to give every visitor their own backend rate limit.
 | `src/features/drawing` | The canvas and the store for the current drawing |
 | `src/features/realtime` | WebSocket hook and message schemas |
 | `src/features/admin` | Dashboards for word packs and bots |
-| `src/components` | Site layout and shared UI elements |
+| `src/components` | The map behind every page, the site header and shared UI elements |
+| `src/styles` | Colours, type and motion (`tokens.css`) and the styles of the pages and the room |
 | `src/lib` | Backend requests, error messages, cookies and environment |
 | `src/test` | Test setup and helpers |
 

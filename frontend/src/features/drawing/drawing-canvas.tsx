@@ -16,7 +16,13 @@ import {
 import type { DrawStroke } from "@/features/realtime/protocol";
 import { cn } from "@/lib/utils";
 
-export const CANVAS_PARCHMENT_COLOR = "#f3e7cf";
+export const CANVAS_PARCHMENT_COLOR = "#f7edd2";
+
+/** The CSS size of the brush preview, which is scaled to the real size. */
+const BRUSH_PREVIEW_PX = 40;
+const MIN_BRUSH_PREVIEW_PX = 5;
+/** How long the pen of another player stays after their last line. */
+const PEN_REST_MS = 700;
 
 /** Width of the eraser compared to the chosen brush. */
 const ERASER_SCALE = 2.5;
@@ -51,6 +57,8 @@ type DrawingCanvasProps = {
   disabled?: boolean;
   isErasing?: boolean;
   onStroke?: (stroke: DrawStroke) => void;
+  /** Shows a pen where the lines of another player appear. */
+  showsPen?: boolean;
   /** The drawing to show. Local strokes are added to it as well. */
   strokeStore?: StrokeStore;
 };
@@ -62,12 +70,15 @@ export function DrawingCanvas({
   disabled = false,
   isErasing = false,
   onStroke,
+  showsPen = false,
   strokeStore,
 }: DrawingCanvasProps) {
   const [ownStrokeStore] = useState(createStrokeStore);
   const strokes = strokeStore ?? ownStrokeStore;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeStrokeRef = useRef<ActiveStroke | null>(null);
+  const brushPreviewRef = useRef<HTMLSpanElement | null>(null);
+  const penRef = useRef<HTMLSpanElement | null>(null);
   const [canvasReady, setCanvasReady] = useState(false);
 
   useEffect(() => {
@@ -87,10 +98,15 @@ export function DrawingCanvas({
     };
 
     const resizeCanvas = () => {
-      const bounds = canvas.getBoundingClientRect();
+      // The layout size: the measured one is wrong while the sheet is animated.
+      const measured = canvas.getBoundingClientRect();
+      const bounds = {
+        height: canvas.clientHeight || measured.height,
+        width: canvas.clientWidth || measured.width,
+      };
       const ratio = window.devicePixelRatio || 1;
 
-      size = { height: bounds.height, width: bounds.width };
+      size = bounds;
       canvas.width = Math.round(bounds.width * ratio);
       canvas.height = Math.round(bounds.height * ratio);
       context.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -127,8 +143,60 @@ export function DrawingCanvas({
   useEffect(() => {
     if (disabled) {
       cancelActiveStroke(activeStrokeRef);
+      hideBrushPreview();
     }
   }, [disabled]);
+
+  // Moves with the strokes, so like them it must not render React.
+  useEffect(() => {
+    const pen = penRef.current;
+    if (!showsPen || pen === null) {
+      return;
+    }
+
+    let restTimer: ReturnType<typeof setTimeout> | undefined;
+    const rest = () => {
+      clearTimeout(restTimer);
+      pen.style.opacity = "0";
+    };
+    const unsubscribe = strokes.subscribe((event) => {
+      if (event.type === "replace") {
+        rest();
+        return;
+      }
+      const { to_x: x, to_y: y } = event.stroke;
+      pen.style.transform = `translate(${x * 100}%, ${y * 100}%)`;
+      pen.style.opacity = "1";
+      clearTimeout(restTimer);
+      restTimer = setTimeout(rest, PEN_REST_MS);
+    });
+
+    return () => {
+      unsubscribe();
+      rest();
+    };
+  }, [showsPen, strokes]);
+
+  function hideBrushPreview() {
+    if (brushPreviewRef.current !== null) {
+      brushPreviewRef.current.style.opacity = "0";
+    }
+  }
+
+  function moveBrushPreview(event: React.PointerEvent<HTMLCanvasElement>) {
+    const preview = brushPreviewRef.current;
+    if (preview === null || disabled || event.pointerType === "touch") {
+      return;
+    }
+
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const diameter = Math.max(
+      MIN_BRUSH_PREVIEW_PX,
+      brushSizePixels(isErasing ? brushSize * ERASER_SCALE : brushSize, bounds),
+    );
+    preview.style.transform = `translate(${event.clientX - bounds.left}px, ${event.clientY - bounds.top}px) translate(-50%, -50%) scale(${diameter / BRUSH_PREVIEW_PX})`;
+    preview.style.opacity = "1";
+  }
 
   function handlePointerDown(event: React.PointerEvent<HTMLCanvasElement>) {
     if (
@@ -157,6 +225,7 @@ export function DrawingCanvas({
   }
 
   function handlePointerMove(event: React.PointerEvent<HTMLCanvasElement>) {
+    moveBrushPreview(event);
     const activeStroke = activeStrokeRef.current;
     if (activeStroke === null || event.pointerId !== activeStroke.pointerId) {
       return;
@@ -235,46 +304,44 @@ export function DrawingCanvas({
   }
 
   return (
-    <div
-      className={cn(
-        "flex aspect-[4/3] min-h-0 min-w-0 flex-1 items-center justify-center [container-type:size] lg:aspect-auto",
-        className,
-      )}
-    >
-      {/* Every device shows the same shape, so drawings are never stretched. */}
-      <div className="relative aspect-[4/3] w-[min(100cqw,calc(100cqh*4/3))] overflow-hidden rounded-xl border border-[#9b7449]/65 bg-[#f3e7cf] shadow-[inset_0_2px_12px_rgba(85,55,32,0.14)]">
-        <canvas
-          ref={canvasRef}
-          aria-label="Drawing canvas"
-          className={cn(
-            "absolute inset-0 size-full touch-none",
-            disabled
-              ? "cursor-default"
-              : isErasing
-                ? "cursor-cell"
-                : "cursor-crosshair",
-          )}
-          onLostPointerCapture={handlePointerEnd}
-          onPointerCancel={handlePointerEnd}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerEnd}
-        />
-
-        {disabled && (
-          <div className="pointer-events-none absolute left-3 top-3 rounded-full border border-[#8c6742]/55 bg-[#3a281b]/90 px-3 py-1 text-xs font-medium text-[#f4e4c8] shadow-sm backdrop-blur">
-            Viewing only
-          </div>
-        )}
-
-        {!canvasReady && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm font-medium text-[#71583f]">
-            Preparing canvas…
-          </div>
-        )}
-      </div>
+    <div className={cn("rm-drawing", className)}>
+      <canvas
+        ref={canvasRef}
+        aria-label="Drawing canvas"
+        className={cn("rm-canvas", !disabled && "rm-canvas--open")}
+        onLostPointerCapture={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
+        onPointerDown={handlePointerDown}
+        onPointerLeave={hideBrushPreview}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+      />
+      <span ref={penRef} aria-hidden="true" className="rm-pen" />
+      <span
+        ref={brushPreviewRef}
+        aria-hidden="true"
+        className={cn("rm-brush", isErasing && "rm-brush--eraser")}
+        style={{ backgroundColor: color }}
+      />
+      {!canvasReady && <p className="rm-canvas-wait">Preparing the sheet…</p>}
     </div>
   );
+}
+
+/** Draws a finished drawing once, for example in the break between rounds. */
+export function paintStrokes(
+  canvas: HTMLCanvasElement,
+  strokes: readonly DrawStroke[],
+) {
+  const context = canvas.getContext("2d");
+  if (context === null) {
+    return;
+  }
+
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  for (const stroke of strokes) {
+    renderStroke(context, stroke, canvas);
+  }
 }
 
 function cancelActiveStroke(ref: RefObject<ActiveStroke | null>) {

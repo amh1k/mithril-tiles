@@ -1,6 +1,5 @@
 "use client";
 
-import { Check, Eraser } from "lucide-react";
 import type { KeyboardEvent } from "react";
 
 import { CANVAS_PARCHMENT_COLOR } from "@/features/drawing/drawing-canvas";
@@ -8,34 +7,36 @@ import { CANVAS_PARCHMENT_COLOR } from "@/features/drawing/drawing-canvas";
 export const DRAWING_COLORS = [
   {
     label: "Black",
-    value: "#111827",
+    value: "#1d1a22",
   },
   {
     label: "Red",
-    value: "#ef4444",
+    value: "#c2311d",
   },
   {
     label: "Amber",
-    value: "#f59e0b",
+    value: "#e0951f",
   },
   {
     label: "Emerald",
-    value: "#10b981",
+    value: "#2f8a5f",
   },
   {
     label: "Sky",
-    value: "#0ea5e9",
+    value: "#2f7fb5",
   },
   {
     label: "Violet",
-    value: "#8b5cf6",
+    value: "#6c4aa0",
   },
   {
     label: "Pink",
-    value: "#ec4899",
+    value: "#cf5688",
   },
 ];
 export const ERASER_COLOR = CANVAS_PARCHMENT_COLOR;
+/** Diameters of the dots that stand for the brushes, in pixels. */
+const DOT_SIZES = [5, 9, 14, 21];
 export const BRUSH_SIZES = [
   { label: "Fine", value: 0.006 },
   { label: "Medium", value: 0.012 },
@@ -60,13 +61,14 @@ export function DrawingTools({
 
   return (
     <div
-      className="panel-enter flex flex-wrap items-center gap-3"
       aria-label="Drawing tool"
+      className="rm-tools"
+      data-flip="move"
       role="group"
     >
       <div
-        className="flex flex-wrap gap-2"
         aria-label="Drawing color"
+        className="rm-colors"
         onKeyDown={handleRadioKeys}
         role="radiogroup"
       >
@@ -75,65 +77,50 @@ export function DrawingTools({
             key={color.value}
             aria-checked={drawingColor === color.value}
             aria-label={color.label}
-            className="relative flex size-11 touch-manipulation items-center justify-center rounded-full border border-[#d3b878]/65 ring-offset-[#1b100a] transition-[transform,box-shadow] duration-200 hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5c982] focus-visible:ring-offset-2 active:scale-95 aria-checked:ring-2 aria-checked:ring-[#e5c982] aria-checked:ring-offset-2"
             onClick={() => onColorChange(color.value)}
             role="radio"
             tabIndex={drawingColor === color.value ? 0 : -1}
-            style={{
-              backgroundColor: color.value,
-            }}
+            title={color.label}
             type="button"
           >
-            {drawingColor === color.value && (
-              <Check
-                className="size-4 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
-                aria-hidden="true"
-              />
-            )}
+            <i style={{ backgroundColor: color.value }} />
           </button>
         ))}
         <button
           aria-checked={isErasing}
           aria-label="Eraser"
-          className="flex size-11 touch-manipulation items-center justify-center rounded-full border border-[#d3b878]/70 bg-[#8d6b45] text-[#fff1d6] ring-offset-[#1b100a] transition-[transform,background-color,box-shadow] duration-200 hover:scale-105 hover:bg-[#a27d51] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5c982] focus-visible:ring-offset-2 active:scale-95 aria-checked:bg-[#d3b878] aria-checked:text-[#24170f] aria-checked:ring-2 aria-checked:ring-[#e5c982] aria-checked:ring-offset-2"
+          className="rm-eraser"
           onClick={() => onColorChange(ERASER_COLOR)}
           role="radio"
           tabIndex={isErasing ? 0 : -1}
+          title="Eraser"
           type="button"
         >
-          {isErasing ? (
-            <Check className="size-4" aria-hidden="true" />
-          ) : (
-            <Eraser className="size-4" aria-hidden="true" />
-          )}
+          <svg aria-hidden="true" viewBox="0 0 28 28">
+            <path d="M4 18 15 6l9 8-9 10H9z" />
+            <path d="m10 11 9 9M8 24h17" />
+          </svg>
         </button>
       </div>
 
       <div
-        className="flex items-center gap-1.5 border-l border-[#946440]/45 pl-3"
         aria-label="Brush size"
+        className="rm-sizes"
         onKeyDown={handleRadioKeys}
         role="radiogroup"
       >
-        {BRUSH_SIZES.map((size) => (
+        {BRUSH_SIZES.map((size, index) => (
           <button
             key={size.label}
             aria-checked={brushSize === size.value}
             aria-label={`${size.label} brush`}
-            className="flex size-11 touch-manipulation items-center justify-center rounded-lg border border-[#9b7449]/70 bg-[#3a281b] text-[#ead9bd] transition-[transform,background-color,box-shadow] duration-200 hover:-translate-y-0.5 hover:bg-[#4a3322] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5c982] focus-visible:ring-offset-2 focus-visible:ring-offset-[#1b100a] active:translate-y-0 aria-checked:border-[#e5c982] aria-checked:bg-[#d3b878] aria-checked:text-[#24170f]"
             onClick={() => onBrushSizeChange(size.value)}
             role="radio"
             tabIndex={brushSize === size.value ? 0 : -1}
             title={`${size.label} brush`}
             type="button"
           >
-            <span
-              className="rounded-full bg-current"
-              style={{
-                height: `${Math.max(4, Math.round(size.value * 300))}px`,
-                width: `${Math.max(4, Math.round(size.value * 300))}px`,
-              }}
-            />
+            <i style={{ height: DOT_SIZES[index], width: DOT_SIZES[index] }} />
           </button>
         ))}
       </div>

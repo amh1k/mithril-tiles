@@ -32,8 +32,11 @@ export type RoomSnapshot = {
   players: RoomPlayer[];
   roundEndsAt: string | null;
   roundLabel: string;
+  /** Null in the lobby. */
+  roundNumber: number | null;
   roundStartedAt: string | null;
   serverTime: string | null;
+  totalRounds: number | null;
 };
 
 export function createPlaceholderRoomSnapshot(
@@ -61,8 +64,10 @@ export function createPlaceholderRoomSnapshot(
     ],
     roundEndsAt: null,
     roundLabel: "Lobby",
+    roundNumber: null,
     roundStartedAt: null,
     serverTime: null,
+    totalRounds: null,
   };
 }
 
@@ -109,8 +114,10 @@ export function realtimeSnapshotToRoomSnapshot(
       snapshot.game === null
         ? "Lobby"
         : `Round ${snapshot.game.round_number} of ${snapshot.game.total_rounds}`,
+    roundNumber: snapshot.game?.round_number ?? null,
     roundStartedAt: snapshot.game?.round_started_at ?? null,
     serverTime: snapshot.server_time,
+    totalRounds: snapshot.game?.total_rounds ?? null,
   };
 }
 
@@ -147,4 +154,33 @@ function roomPhaseFromRealtimeSnapshot(
     return "round_cooldown";
   }
   return "lobby";
+}
+
+/** Points shown in flight, by player. They are not counted before they land. */
+export type PointsInFlight = Readonly<Record<string, number>>;
+
+export type RankedPlayer = RoomPlayer & {
+  /** What the list shows: the game total, or the round score of old servers. */
+  shownScore: number;
+  /** Points of this round that already landed. */
+  shownRoundScore: number;
+};
+
+/** Players by total score. Equal scores keep the order of the room. */
+export function rankPlayers(
+  players: RoomPlayer[],
+  pointsInFlight: PointsInFlight = {},
+): RankedPlayer[] {
+  return players
+    .map((player) => {
+      // The result of a guess may arrive before the snapshot that counts it.
+      const points = pointsInFlight[player.id] ?? 0;
+      const pending = player.score >= points ? points : 0;
+      return {
+        ...player,
+        shownRoundScore: player.score - pending,
+        shownScore: (player.totalScore ?? player.score) - pending,
+      };
+    })
+    .sort((first, second) => second.shownScore - first.shownScore);
 }

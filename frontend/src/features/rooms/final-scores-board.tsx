@@ -1,19 +1,23 @@
 "use client";
 
 import { Dialog } from "@base-ui/react/dialog";
-import { Trophy, X } from "lucide-react";
-import Link from "next/link";
+import { useEffect, useState } from "react";
 
-import { Button, buttonVariants } from "@/components/ui/button";
+import { SealLink } from "@/components/ui/seal-button";
+import { ShieldBadge } from "@/components/ui/shield-badge";
 import type { ResolvedGameFinalScore } from "@/features/rooms/final-scores";
+import { prefersReducedMotion } from "@/features/rooms/motion";
 import type { RoomPlayer } from "@/features/rooms/room-state";
-import { cn } from "@/lib/utils";
 
 const PLAYER_TYPE_LABELS = {
   bot: "Bot",
   guest: "Guest",
   user: "Registered player",
 };
+const PLACES = ["Winner", "Second", "Third"];
+/** When the banners come down, the best one last. As in room.css. */
+const COUNT_DELAYS_MS = [1_570, 1_140, 770];
+const COUNT_MS = 700;
 
 type FinalScoresBoardProps = {
   currentPlayerId: string;
@@ -51,176 +55,177 @@ export function FinalScoresBoard({
         left.name.localeCompare(right.name) ||
         left.participant_id.localeCompare(right.participant_id),
     );
-  const winnerNames = sortedScores
-    .filter((score) => score.is_winner)
-    .map((score) => score.name);
+  const winners = sortedScores.filter((score) => score.is_winner);
   const podiumScores = sortedScores.slice(0, 3);
   const remainingScores = sortedScores.slice(3);
 
+  if (sortedScores.length === 0) {
+    return (
+      <div className="rm-ending">
+        <Dialog.Title className="display">Game over</Dialog.Title>
+        <p>
+          <b>No final scores</b>
+        </p>
+        <p>No final scores were saved for this game.</p>
+        <div className="rm-lost-actions">
+          <button className="btn" onClick={onRetry} type="button">
+            Try again
+          </button>
+          <SealLink href="/">Choose another room</SealLink>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <>
-      <Link
-        aria-label="Leave completed room"
-        className={cn(
-          buttonVariants({ size: "icon", variant: "secondary" }),
-          "absolute right-3 top-3 z-10 rounded-full bg-[#563819] text-[#fff4d6] hover:bg-[#6d4a24]",
-        )}
-        href="/play"
-      >
-        <X className="size-4" aria-hidden="true" />
-      </Link>
-      <div className="relative overflow-hidden border-b border-[#9b7544] bg-[#dbc491] px-6 py-7 text-center">
-        <div className="absolute inset-x-8 top-0 h-24 rounded-full bg-[#a77a35]/25 blur-3xl" />
-        <div className="relative mx-auto flex size-16 items-center justify-center rounded-full bg-[#563819] text-[#fff4d6] shadow-lg">
-          <Trophy className="size-8 animate-pulse" aria-hidden="true" />
+      <ol className="rm-banners" data-shared={winners.length > 1 || undefined}>
+        {podiumScores.map((score) => (
+          <Banner
+            key={score.id}
+            isShared={winners.length > 1}
+            score={score}
+          />
+        ))}
+      </ol>
+      <div className="rm-after panel">
+        <div>
+          <Dialog.Title className="sr-only">Game over</Dialog.Title>
+          <h2 className="display">{winnersHeading(winners)}</h2>
         </div>
-        <Dialog.Title className="relative mt-4 text-3xl font-semibold tracking-tight">
-          Game over
-        </Dialog.Title>
-        <p className="relative mt-2 text-sm text-[#5b4329]">
-          {sortedScores.length === 0
-            ? "This game has ended."
-            : winnersHeading(winnerNames)}
-        </p>
-      </div>
-
-      <div className="min-h-0 space-y-5 overflow-y-auto p-4 sm:p-6">
-        {sortedScores.length === 0 ? (
-          <div className="rounded-2xl border border-dashed p-8 text-center">
-            <p className="font-medium">No final scores</p>
-            <p className="mt-1 text-sm text-[#644a2d]">
-              No final scores were saved for this game.
-            </p>
-            <Button
-              className="mt-4"
-              onClick={onRetry}
-              type="button"
-              variant="outline"
-            >
-              Try again
-            </Button>
-          </div>
-        ) : (
-          <>
-            <div className="grid gap-3 sm:grid-cols-3">
-              {podiumScores.map((score) => (
-                <ScorePodiumCard key={score.id} score={score} />
-              ))}
-            </div>
-            {remainingScores.length > 0 && (
-              <div className="space-y-2">
-                <p className="text-xs font-semibold uppercase tracking-wide text-[#644a2d]">
-                  Final standings
-                </p>
-                {remainingScores.map((score, index) => (
-                  <ScoreRow key={score.id} score={score} index={index} />
-                ))}
-              </div>
-            )}
-          </>
+        {remainingScores.length > 0 && (
+          <ul aria-label="Other players">
+            {remainingScores.map((score) => (
+              <li key={score.id}>
+                <span className="rm-place">#{score.final_rank}</span>
+                <ShieldBadge
+                  name={score.name}
+                  seed={score.principal?.id}
+                  size={30}
+                  winner={score.is_winner}
+                />
+                <span className="rm-rest">
+                  <span>{score.name}</span>
+                  <small>
+                    {score.is_winner && <span>Winner</span>}
+                    {score.isCurrentPlayer && <span>You</span>}
+                    <span>
+                      {score.principal === null
+                        ? "Player"
+                        : PLAYER_TYPE_LABELS[score.principal.type]}
+                    </span>
+                  </small>
+                </span>
+                <b>{score.final_score}</b>
+              </li>
+            ))}
+          </ul>
         )}
-        <div className="flex flex-col-reverse gap-2 border-t pt-4 sm:flex-row sm:justify-end">
-          <Link className={buttonVariants()} href="/play">
-            Choose another room
-          </Link>
-        </div>
+        <SealLink className="rm-again" href="/">
+          Choose another room
+        </SealLink>
       </div>
     </>
   );
 }
 
-function ScorePodiumCard({ score }: { score: NamedScore }) {
-  const revealDelay = Math.max(0, 3 - score.final_rank) * 160 + 120;
-
-  return (
-    <div
-      className={`panel-enter rounded-2xl border p-4 text-center ${
-        score.is_winner
-          ? "border-[#9a6a22] bg-[#e0c482]"
-          : "border-[#a98758] bg-[#f7edda]"
-      }`}
-      style={{ animationDelay: `${revealDelay}ms` }}
-    >
-      <div className="mx-auto flex size-11 items-center justify-center rounded-full bg-[#5a3a1c] text-base font-bold text-[#fff2d0]">
-        #{score.final_rank}
-      </div>
-      <p className="mt-3 truncate font-semibold text-[#241609]">
-        {score.name}
-      </p>
-      <ScoreMarks score={score} />
-      <p className="mt-3 text-2xl font-bold tabular-nums text-[#241609]">
-        {score.final_score}
-      </p>
-      <p className="text-xs text-[#644a2d]">points</p>
-    </div>
-  );
-}
-
-function ScoreRow({
-  index,
+function Banner({
+  isShared,
   score,
 }: {
-  index: number;
+  isShared: boolean;
   score: NamedScore;
 }) {
+  // Three banners at most, but ranks may skip numbers after a tie.
+  const rank = Math.min(3, score.final_rank);
+
   return (
-    <div
-      className="panel-enter flex items-center gap-3 rounded-xl border border-[#a98758] bg-[#f7edda] p-3 text-[#241609]"
-      style={{ animationDelay: `${560 + index * 70}ms` }}
-    >
-      <span className="w-8 text-center text-sm font-bold text-[#644a2d]">
-        #{score.final_rank}
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-semibold text-[#241609]">
+    <li className="rm-banner" data-rank={score.is_winner ? 1 : Math.max(2, rank)}>
+      <div aria-hidden="true" className="rm-cloth" />
+      <div className="rm-on">
+        <ShieldBadge
+          name={score.name}
+          seed={score.principal?.id}
+          size={score.is_winner ? 132 : 92}
+          winner={score.is_winner}
+        />
+        <p className="display" title={score.name}>
           {score.name}
         </p>
-        <p className="text-xs text-[#644a2d]">
-          {score.principal === null
-            ? "Player"
-            : PLAYER_TYPE_LABELS[score.principal.type]}
+        {score.isCurrentPlayer && <p className="rm-you">You</p>}
+        <p className="rm-pts">
+          <CountUp
+            delayMs={COUNT_DELAYS_MS[rank - 1]}
+            value={score.final_score}
+          />{" "}
+          {score.final_score === 1 ? "point" : "points"}
+        </p>
+        <p className="rm-place">
+          <span className="rm-rank">#{score.final_rank}</span>{" "}
+          <span>
+            {score.is_winner
+              ? isShared
+                ? "Shared win"
+                : PLACES[0]
+              : PLACES[Math.max(2, rank) - 1]}
+          </span>
         </p>
       </div>
-      <ScoreMarks score={score} />
-      <p className="font-bold tabular-nums">{score.final_score} pts</p>
-    </div>
+    </li>
   );
 }
 
-/** The page is always in dark mode, but this dialog is light: fixed colors. */
-function ScoreMarks({ score }: { score: NamedScore }) {
-  if (!score.is_winner && !score.isCurrentPlayer) {
-    return null;
-  }
+/** Counts for the eyes only. Everything else reads the final number at once. */
+function CountUp({ delayMs, value }: { delayMs: number; value: number }) {
+  const [shown, setShown] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (prefersReducedMotion() || value <= 0) {
+      return;
+    }
+
+    let frame = 0;
+    const startsAt = performance.now() + delayMs;
+    function count(now: number) {
+      const progress = Math.min(1, Math.max(0, (now - startsAt) / COUNT_MS));
+      setShown(progress === 1 ? null : Math.floor(progress * value));
+      if (progress < 1) {
+        frame = requestAnimationFrame(count);
+      }
+    }
+
+    frame = requestAnimationFrame(count);
+    return () => {
+      cancelAnimationFrame(frame);
+      setShown(null);
+    };
+  }, [delayMs, value]);
 
   return (
-    <div className="mt-1 flex shrink-0 flex-wrap justify-center gap-1 text-xs font-semibold">
-      {score.is_winner && (
-        <span className="rounded-full bg-[#563819] px-2 py-0.5 text-[#fff4d6]">
-          Winner
-        </span>
-      )}
-      {score.isCurrentPlayer && (
-        <span className="rounded-full bg-[#fff4d6] px-2 py-0.5 text-[#563819]">
-          You
-        </span>
-      )}
-    </div>
+    <b>
+      <span className={shown === null ? undefined : "sr-only"}>{value}</span>
+      {shown !== null && <span aria-hidden="true">{shown}</span>}
+    </b>
   );
 }
 
-function winnersHeading(names: string[]): string {
+function winnersHeading(winners: NamedScore[]): string {
+  if (winners.length === 1 && winners[0].isCurrentPlayer) {
+    return "You win";
+  }
+
+  const names = winners.map((score) => score.name);
   switch (names.length) {
     case 0:
-      return "Final rankings are ready.";
+      return "Final rankings are ready";
     case 1:
-      return `${names[0]} takes the crown.`;
+      return `${names[0]} wins`;
     case 2:
-      return `${names[0]} and ${names[1]} share the crown.`;
+      return `${names[0]} and ${names[1]} share the win`;
     case 3:
-      return `${names[0]}, ${names[1]} and ${names[2]} share the crown.`;
+      return `${names[0]}, ${names[1]} and ${names[2]} share the win`;
     default:
-      return `${names[0]}, ${names[1]} and ${names.length - 2} others share the crown.`;
+      return `${names[0]}, ${names[1]} and ${names.length - 2} others share the win`;
   }
 }
 

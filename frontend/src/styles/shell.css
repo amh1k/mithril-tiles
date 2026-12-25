@@ -1,0 +1,457 @@
+/* The map behind every page, the banners hung over it and the site tabs. */
+
+.map-stage {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  background: #b98f4e;
+}
+
+.map-plane {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 50%;
+  will-change: transform;
+}
+
+/* Until the camera runs, CSS alone shows the "home" view of map-places.ts. */
+.map-img {
+  --unit: max(100vw / 1920, 100vh / 1080);
+  position: absolute;
+  top: calc(50vh - 520 * 1.16 * var(--unit));
+  left: calc(50vw - 1045 * 1.16 * var(--unit));
+  width: calc(1920 * 1.16 * var(--unit));
+  height: calc(1080 * 1.16 * var(--unit));
+  max-width: none;
+  user-select: none;
+}
+
+.map-img[data-ready] {
+  top: 0;
+  left: 0;
+  width: 1920px;
+  height: 1080px;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.map-ink {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.map-dim {
+  position: absolute;
+  inset: 0;
+  background: var(--lapis-deep);
+  opacity: 0;
+  transition: opacity 900ms var(--ease-in-out);
+}
+
+.screen {
+  position: relative;
+  flex: 1;
+  min-height: 100dvh;
+}
+
+/* Banner: drops in, and is hoisted away when its page goes. */
+.banner {
+  --tail: 46px;
+  position: relative;
+  width: 452px;
+  margin: 0 0 24px clamp(24px, 7vw, 112px);
+  filter: drop-shadow(0 14px 18px rgba(40, 22, 4, 0.5));
+  transform-origin: 50% 0;
+  animation: banner-drop 1050ms 180ms var(--ease-out) backwards;
+}
+
+.banner::before,
+.banner::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--gold);
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--tail)), 50% 100%, 0 calc(100% - var(--tail)));
+}
+
+.banner::after {
+  inset: 0 4px 5px;
+  background: var(--lapis);
+}
+
+.banner__in {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  gap: clamp(12px, 2.3vh, 22px);
+  padding: clamp(14px, 2.6vh, 28px) 44px calc(var(--tail) + clamp(12px, 2.4vh, 26px));
+}
+
+.banner__home {
+  justify-self: center;
+  border-radius: 3px;
+}
+
+.banner__logo {
+  display: block;
+  width: auto;
+  height: clamp(140px, 25vh, 232px);
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.banner__title {
+  font-size: clamp(32px, 4.6vh, 40px);
+  text-align: center;
+  color: var(--gold-pale);
+}
+
+.banner .btn-seal {
+  width: 100%;
+}
+
+.banner__close {
+  position: absolute;
+  top: 14px;
+  right: 20px;
+}
+
+.banner--wide {
+  width: min(600px, 100vw - 48px);
+  margin: 0 clamp(24px, 7vw, 112px) 24px auto;
+}
+
+/* The tabs of the header hang over the top of this banner. */
+@media (min-width: 760px) {
+  .banner--wide .banner__in {
+    padding-top: 72px;
+  }
+
+  .banner--wide .banner__close {
+    top: 64px;
+  }
+}
+
+.banner--wide .banner__title {
+  padding-right: 48px;
+  text-align: left;
+}
+
+.banner--wide .btn-seal {
+  width: auto;
+  justify-self: start;
+  padding-right: 44px;
+}
+
+.banner.is-leaving {
+  animation: banner-hoist 300ms var(--ease-in) forwards;
+}
+
+.banner__text {
+  text-align: center;
+  color: var(--mithril);
+}
+
+.banner__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+}
+
+.banner--form .banner__logo {
+  height: clamp(84px, 14vh, 130px);
+}
+
+.prose {
+  display: grid;
+  gap: 14px;
+  color: var(--mithril);
+}
+
+.banner__links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 22px;
+}
+
+.banner__links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.playing-as {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  line-height: 1.2;
+  color: var(--mithril);
+}
+
+.playing-as__name {
+  display: block;
+  color: var(--vellum);
+  font-size: 23px;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+/* A room code must be readable letter by letter, never in the display face. */
+.invite-code {
+  font-family: var(--body);
+  font-weight: 800;
+  letter-spacing: 0.05em;
+}
+
+.stack {
+  display: grid;
+  gap: clamp(14px, 2.2vh, 20px);
+}
+
+.join-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px 10px;
+  align-items: end;
+  padding-top: clamp(12px, 2vh, 20px);
+  border-top: 1px solid var(--lapis-line);
+}
+
+.join-row .field {
+  display: contents;
+}
+
+.join-row .field__label,
+.join-row .field__error {
+  grid-column: 1/-1;
+}
+
+.join-row .field__error {
+  order: 1;
+}
+
+.text-link {
+  color: var(--gold-pale);
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+
+.text-link:hover {
+  color: var(--vellum);
+}
+
+/* Site tabs: small cloths next to the banner. */
+.tabs {
+  position: absolute;
+  z-index: 40;
+  top: 0;
+  right: clamp(16px, 3vw, 48px);
+  display: flex;
+  gap: 10px;
+  animation: banner-drop 700ms 420ms var(--ease-out) backwards;
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  min-height: 52px;
+  padding: 6px 20px 0;
+  border-bottom: 3px solid var(--gold);
+  border-radius: 0 0 3px 3px;
+  background: var(--lapis);
+  color: var(--vellum);
+  font-weight: 700;
+  transition:
+    transform var(--fast) var(--ease-out),
+    background-color var(--fast);
+}
+
+.tab:hover {
+  background: var(--lapis-lift);
+  transform: translateY(3px);
+}
+
+.tab[aria-current] {
+  background: var(--lapis-lift);
+}
+
+.tabs__error {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: max-content;
+  max-width: min(320px, 90vw);
+  padding: 10px 14px;
+  border-radius: 3px;
+  background: var(--lapis);
+  box-shadow: var(--lift);
+}
+
+/* Quick pages never show this: it waits before it drops in. */
+.loading-tab {
+  position: fixed;
+  z-index: 40;
+  top: 0;
+  left: 50%;
+  margin-left: -75px;
+  width: 150px;
+  padding: 14px 0 11px;
+  border-bottom: 3px solid var(--gold);
+  background: var(--lapis);
+  font-weight: 700;
+  text-align: center;
+  animation: banner-drop 500ms 450ms var(--ease-out) backwards;
+}
+
+/* The route of the map doubles as the line of a list of steps. */
+.trail {
+  position: relative;
+  display: grid;
+  gap: clamp(9px, 1.7vh, 17px);
+  padding-left: 40px;
+}
+
+.trail li {
+  position: relative;
+}
+
+.trail li::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: 5px;
+  left: -38px;
+  box-sizing: content-box;
+  width: 18px;
+  height: 18px;
+  margin: -4px;
+  border: 4px solid var(--lapis);
+  background: var(--gold-pale) padding-box;
+  transform: rotate(45deg) scale(0.72);
+}
+
+.trail li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 14px;
+  bottom: calc(-14px - clamp(9px, 1.7vh, 17px));
+  left: -31px;
+  width: 4px;
+  background: repeating-linear-gradient(#d5492f 0 13px, transparent 13px 20px);
+  animation: trail-ink 340ms calc(650ms + var(--step, 0) * 230ms) linear backwards;
+}
+
+.trail h2 {
+  font-size: 21px;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+.trail p {
+  color: var(--mithril);
+  line-height: 1.38;
+}
+
+@keyframes banner-drop {
+  0% {
+    transform: translateY(-104%) rotate(-1.2deg);
+  }
+
+  70% {
+    transform: translateY(0) rotate(0.35deg);
+  }
+
+  100% {
+    transform: none;
+  }
+}
+
+@keyframes banner-hoist {
+  to {
+    transform: translateY(-104%);
+  }
+}
+
+@keyframes trail-ink {
+  from {
+    clip-path: inset(0 0 100% 0);
+  }
+
+  to {
+    clip-path: inset(0);
+  }
+}
+
+@keyframes screen-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (max-width: 759px) {
+  .tabs {
+    right: 0;
+    left: 0;
+    gap: 0;
+    justify-content: space-between;
+    background: var(--lapis-deep);
+    animation: none;
+  }
+
+  .tab {
+    min-height: 46px;
+    padding: 0 20px;
+    border: 0;
+    background: none;
+  }
+
+  .tab:hover {
+    transform: none;
+  }
+
+  .tabs__error {
+    right: 14px;
+  }
+
+  .banner,
+  .banner--wide {
+    width: auto;
+    margin: 0 14px 24px;
+  }
+
+  .banner__in {
+    padding: 60px 24px calc(var(--tail) + clamp(12px, 2.4vh, 26px));
+  }
+
+  .banner__close {
+    top: 52px;
+    right: 8px;
+  }
+
+  .banner:not(.banner--form) .banner__logo {
+    height: clamp(130px, 21vh, 190px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .screen {
+    animation: screen-fade 200ms !important;
+  }
+
+  .banner,
+  .tabs,
+  .trail li:not(:last-child)::after {
+    animation: none;
+  }
+
+  .banner.is-leaving {
+    display: none;
+  }
+}

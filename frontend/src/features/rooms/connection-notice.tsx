@@ -1,10 +1,10 @@
 "use client";
 
-import { CircleAlert, LoaderCircle, Wifi, WifiOff } from "lucide-react";
 import Link from "next/link";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Button, buttonVariants } from "@/components/ui/button";
 import type { RoomSocketStatus } from "@/features/realtime/use-room-socket";
+import { riseIn } from "@/features/rooms/motion";
 
 const SYNCHRONIZING_MESSAGES: Record<RoomSocketStatus, string> = {
   closed: "The connection to the room is closed.",
@@ -34,105 +34,53 @@ export function RoomSynchronizingPanel({
   const hasFailed = socketStatus === "failed";
 
   return (
-    <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 py-6 sm:px-6">
-      <section className="panel-enter flex h-[calc(100vh-8rem)] min-h-[30rem] items-center justify-center rounded-3xl border border-[#946440]/60 bg-[#2b1e12]/85 p-6 text-center text-[#f4ead7] shadow-[0_18px_42px_rgba(43,30,18,0.3)]">
-        <div className="max-w-md">
-          {hasFailed ? (
-            <CircleAlert
-              className="mx-auto size-9 text-[#f0c39b]"
-              aria-hidden="true"
-            />
-          ) : (
-            <LoaderCircle
-              className="mx-auto size-9 animate-spin text-[#bba88d]"
-              aria-hidden="true"
-            />
-          )}
-          <p className="mt-5 text-xs font-semibold uppercase tracking-[0.25em] text-[#d7bd89]">
-            Entering the room
+    <main className="rm-entering">
+      <NoticeCard
+        heading="h1"
+        isSearching={!hasFailed}
+        title={hasFailed ? "Could not enter the room" : "Entering the room"}
+      >
+        {hasFailed ? (
+          <p role="alert">
+            {errorMessage ?? SYNCHRONIZING_MESSAGES.failed}
           </p>
-          <h1 className="mt-2 text-3xl font-semibold">
-            {hasFailed ? "Could not enter the room" : "Reading the room"}
-          </h1>
-          {hasFailed ? (
-            <p
-              className="mt-3 text-sm font-medium leading-6 text-[#f0c39b]"
-              role="alert"
-            >
-              {errorMessage ?? SYNCHRONIZING_MESSAGES.failed}
-            </p>
-          ) : (
-            <p
-              className="mt-3 text-sm leading-6 text-[#f4ead7]/85"
-              role="status"
-            >
-              {SYNCHRONIZING_MESSAGES[socketStatus]}
-              {retryAttempt > 0 && ` Attempt ${retryAttempt}.`}
-            </p>
-          )}
-          <div className="mt-5 flex flex-wrap justify-center gap-2">
-            {hasFailed && onReconnect !== undefined && (
-              <Button onClick={onReconnect} type="button" variant="outline">
-                Reconnect
-              </Button>
-            )}
-            <LeaveLink />
-          </div>
-        </div>
-      </section>
+        ) : (
+          <p role="status">
+            {SYNCHRONIZING_MESSAGES[socketStatus]}
+            {retryAttempt > 0 && ` Attempt ${retryAttempt}.`}
+          </p>
+        )}
+        <NoticeActions onReconnect={hasFailed ? onReconnect : undefined} />
+      </NoticeCard>
     </main>
   );
 }
 
-function LeaveLink() {
-  return (
-    <Link className={buttonVariants({ variant: "outline" })} href="/play">
-      Choose another room
-    </Link>
-  );
-}
-
-export function formatSocketStatus(status: string): string {
-  switch (status) {
-    case "requesting_ticket":
-      return "Ticket";
-    case "connecting":
-      return "Connecting";
-    case "connected":
-      return "Connected";
-    case "reconnecting":
-      return "Reconnecting";
-    case "closed":
-      return "Closed";
-    case "failed":
-      return "Failed";
-    default:
-      return "Idle";
-  }
-}
+const BACK_NOTICE_MS = 3_000;
 
 type ConnectionNoticeProps = {
   errorMessage?: string;
   onReconnect?: () => void;
   retryAttempt: number;
-  status: string;
+  status: RoomSocketStatus;
 };
 
+/** Lies on the sheet while the connection is away, and says when it is back. */
 export function ConnectionNotice({
   errorMessage,
   onReconnect,
   retryAttempt,
   status,
 }: ConnectionNoticeProps) {
-  if (status === "connected") {
+  if (status === "failed") {
     return (
-      <div
-        className="status-enter flex items-center gap-2 rounded-xl border border-[#bba88d]/55 bg-[#5d542b]/85 px-4 py-2 text-sm font-medium text-[#f4ead7] shadow-sm"
-        role="status"
-      >
-        <Wifi className="size-4" aria-hidden="true" />
-        <span>Realtime connection established.</span>
-      </div>
+      <NoticeCard title="You are out of the room">
+        <p role="alert">
+          {errorMessage ??
+            "Chat and drawing are unavailable. Refresh the page to try again."}
+        </p>
+        <NoticeActions onReconnect={onReconnect} />
+      </NoticeCard>
     );
   }
 
@@ -142,60 +90,92 @@ export function ConnectionNotice({
     status === "reconnecting"
   ) {
     const isOffline = errorMessage?.toLowerCase().includes("offline") ?? false;
-    const Icon = isOffline ? WifiOff : LoaderCircle;
 
     return (
-      <div
-        aria-live="polite"
-        className="status-enter flex items-start gap-3 rounded-xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-200"
-        role="status"
+      <NoticeCard
+        isSearching={!isOffline}
+        title={isOffline ? "You are offline" : "Connection lost"}
       >
-        <Icon
-          className={`mt-0.5 size-4 shrink-0 ${isOffline ? "" : "animate-spin"}`}
-          aria-hidden="true"
-        />
-        <div>
-          <p className="font-medium">
-            {isOffline ? "You are offline" : "Restoring realtime connection"}
-          </p>
-          <p className="mt-0.5 text-xs opacity-80">
-            {errorMessage ??
-              "Chat and drawing will become available once connected."}
-            {retryAttempt > 0 && !isOffline
-              ? ` Retry attempt ${retryAttempt}.`
-              : ""}
-          </p>
+        <div role="status">
+          <p>{errorMessage ?? "Trying to get you back into the room."}</p>
+          {retryAttempt > 0 && !isOffline && (
+            <p className="rm-attempt">Attempt {retryAttempt}</p>
+          )}
         </div>
-      </div>
-    );
-  }
-
-  if (status === "failed") {
-    return (
-      <div
-        aria-live="assertive"
-        className="status-enter flex items-start gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
-        role="alert"
-      >
-        <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <div>
-          <p className="font-medium">Realtime connection unavailable</p>
-          <p className="mt-0.5 text-xs opacity-80">
-            {errorMessage ??
-              "Chat and drawing are unavailable. Refresh the page to try again."}
-          </p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            {onReconnect !== undefined && (
-              <Button onClick={onReconnect} type="button" variant="outline">
-                Reconnect
-              </Button>
-            )}
-            <LeaveLink />
-          </div>
-        </div>
-      </div>
+      </NoticeCard>
     );
   }
 
   return null;
+}
+
+/** Shown for a moment after a lost connection, but not when first entering. */
+export function BackNotice({ isConnected }: { isConnected: boolean }) {
+  const [wasConnected, setWasConnected] = useState(isConnected);
+  const [isVisible, setIsVisible] = useState(false);
+  if (wasConnected !== isConnected) {
+    setWasConnected(isConnected);
+    setIsVisible(isConnected);
+  }
+
+  useEffect(() => {
+    if (!isVisible) {
+      return;
+    }
+    const timeout = window.setTimeout(
+      () => setIsVisible(false),
+      BACK_NOTICE_MS,
+    );
+    return () => window.clearTimeout(timeout);
+  }, [isVisible]);
+
+  return isVisible ? (
+    <p className="rm-toast" role="status">
+      You are back in the room.
+    </p>
+  ) : null;
+}
+
+type NoticeCardProps = {
+  children: ReactNode;
+  heading?: "h1" | "h2";
+  isSearching?: boolean;
+  title: string;
+};
+
+function NoticeCard({
+  children,
+  heading: Heading = "h2",
+  isSearching = false,
+  title,
+}: NoticeCardProps) {
+  const cardRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const entrance = riseIn(cardRef.current);
+    return () => entrance?.cancel();
+  }, []);
+
+  return (
+    <section ref={cardRef} className="rm-lost">
+      <Heading className="display">{title}</Heading>
+      {isSearching && <div aria-hidden="true" className="rm-search" />}
+      {children}
+    </section>
+  );
+}
+
+function NoticeActions({ onReconnect }: { onReconnect?: () => void }) {
+  return (
+    <div className="rm-lost-actions">
+      {onReconnect !== undefined && (
+        <button className="btn btn--vellum" onClick={onReconnect} type="button">
+          Reconnect
+        </button>
+      )}
+      <Link className="btn" href="/">
+        Choose another room
+      </Link>
+    </div>
+  );
 }

@@ -250,6 +250,26 @@ describe("DrawingCanvas", () => {
     expect(canvasContext.lineWidth).toBe(6);
   });
 
+  it("shows the pen of another player without rendering React again", () => {
+    const strokeStore = createStrokeStore();
+    const onRender = vi.fn();
+    const { container } = render(
+      <Profiler id="canvas" onRender={onRender}>
+        <DrawingCanvas disabled showsPen strokeStore={strokeStore} />
+      </Profiler>,
+    );
+    onRender.mockClear();
+    const pen = container.querySelector<HTMLElement>(".rm-pen")!;
+
+    strokeStore.append(remoteStroke);
+    expect(pen.style.transform).toBe("translate(30%, 40%)");
+    expect(pen.style.opacity).toBe("1");
+
+    strokeStore.replace([]);
+    expect(pen.style.opacity).toBe("0");
+    expect(onRender).not.toHaveBeenCalled();
+  });
+
   it("does not draw when disabled", async () => {
     const user = userEvent.setup();
     render(<DrawingCanvas disabled />);
@@ -280,6 +300,6 @@ describe("DrawingCanvas", () => {
     ]);
 
     expect(canvasContext.lineTo).not.toHaveBeenCalled();
-    expect(screen.getByText("Viewing only")).toBeInTheDocument();
+    expect(canvas).not.toHaveClass("rm-canvas--open");
   });
 });

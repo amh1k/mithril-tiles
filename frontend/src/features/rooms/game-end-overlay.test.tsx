@@ -70,7 +70,7 @@ describe("GameEndOverlay", () => {
       expect(screen.getByRole("dialog", { name: title })).toBeInTheDocument();
       expect(
         screen.getByRole("link", { name: "Choose another room" }),
-      ).toHaveAttribute("href", "/play");
+      ).toHaveAttribute("href", "/");
     },
   );
 
@@ -114,11 +114,11 @@ describe("GameEndOverlay", () => {
   }
 
   it.each([
-    [0, "Final rankings are ready."],
-    [1, "Player 1 takes the crown."],
-    [2, "Player 1 and Player 2 share the crown."],
-    [3, "Player 1, Player 2 and Player 3 share the crown."],
-    [5, "Player 1, Player 2 and 3 others share the crown."],
+    [0, "Final rankings are ready"],
+    [1, "Player 1 wins"],
+    [2, "Player 1 and Player 2 share the win"],
+    [3, "Player 1, Player 2 and Player 3 share the win"],
+    [5, "Player 1, Player 2 and 3 others share the win"],
   ])("names and marks all of %i winners", (winners, heading) => {
     renderOverlay({
       finalScores: tied([1, 1, 1, 1, 1], winners).reverse(),
@@ -126,7 +126,7 @@ describe("GameEndOverlay", () => {
     });
 
     expect(screen.getByText(heading)).toBeInTheDocument();
-    expect(screen.queryAllByText("Winner")).toHaveLength(winners);
+    expect(screen.queryAllByText(/^(Winner|Shared win)$/)).toHaveLength(winners);
   });
 
   it("orders by rank and keeps tied players in a stable order", () => {
@@ -176,48 +176,23 @@ describe("GameEndOverlay", () => {
     });
 
     expect(
-      screen.getByText("Sam and Sam (2) share the crown."),
+      screen.getByText("Sam and Sam (2) share the win"),
     ).toBeInTheDocument();
     expect(screen.getByText("Merry")).toBeInTheDocument();
-    expect(screen.getByText("You").closest(".panel-enter")).toHaveTextContent(
+    expect(screen.getByText("You").closest("li")).toHaveTextContent(
       "Sam (2)",
     );
   });
 
-  it("keeps the marks readable on the light dialog", () => {
+  it("tells the only winner so", () => {
     renderOverlay({
       currentPlayerId: score(1, "guest").principal!.id,
-      finalScores: [score(1, "guest")],
+      finalScores: [score(1, "guest"), score(2, "bot")],
       finalScoresStatus: "ready",
     });
 
-    for (const mark of [
-      screen.getByText("Winner"),
-      screen.getByText("You"),
-      screen.getByRole("link", { name: "Leave completed room" }),
-    ]) {
-      expect(contrast(mark.className)).toBeGreaterThanOrEqual(4.5);
-    }
-    expect(screen.getByRole("dialog").innerHTML).not.toMatch(
-      /amber|dark:text-/,
-    );
+    expect(
+      screen.getByRole("heading", { name: "You win" }),
+    ).toBeInTheDocument();
   });
 });
-
-/** The contrast ratio between the fixed text and background colors (WCAG). */
-function contrast(className: string): number {
-  const luminance = (property: "bg" | "text") => {
-    const hex = new RegExp(`(?:^| )${property}-\\[#([0-9a-f]{6})\\]`).exec(
-      className,
-    )![1];
-    const [red, green, blue] = [0, 2, 4].map((start) => {
-      const value = parseInt(hex.slice(start, start + 2), 16) / 255;
-      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-  };
-  const [dark, light] = [luminance("bg"), luminance("text")].sort(
-    (left, right) => left - right,
-  );
-  return (light + 0.05) / (dark + 0.05);
-}
