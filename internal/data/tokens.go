@@ -124,3 +124,12 @@ func insertToken(ctx context.Context, tx pgx.Tx, token *Token) error {
 	_, err := tx.Exec(ctx, query, args...)
 	return err
 }
+
+// Revoke deletes the token of a user or guest. An unknown token is no error.
+func (m TokenModel) Revoke(tokenPlaintext string) error {
+	hash := sha256.Sum256([]byte(tokenPlaintext))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err := m.DB.Exec(ctx, `DELETE FROM tokens WHERE hash = $1`, hash[:])
+	return err
+}
