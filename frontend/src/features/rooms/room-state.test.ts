@@ -19,7 +19,8 @@ describe("createPlaceholderRoomSnapshot", () => {
       drawerId: null,
       drawerName: null,
       gameId: null,
-      modeLabel: "Free draw",
+      modeLabel: "Lobby",
+      outcome: null,
       phase: "lobby",
       players: [
         {
@@ -90,6 +91,7 @@ describe("realtimeSnapshotToRoomSnapshot", () => {
       drawerName: "Gimli",
       gameId: "550e8400-e29b-41d4-a716-446655440002",
       modeLabel: "Drawing",
+      outcome: null,
       phase: "active_round",
       players: [
         {
@@ -120,12 +122,17 @@ describe("realtimeSnapshotToRoomSnapshot", () => {
     });
   });
 
-  it("treats an abandoned game as over", () => {
+  it.each([
+    ["ending", "saving", "Game over"],
+    ["completed", "completed", "Game over"],
+    ["end_failed", "failed", "Game over"],
+    ["abandoned", "abandoned", "Game abandoned"],
+  ] as const)("treats a game that is %s as over", (state, outcome, modeLabel) => {
     const result = realtimeSnapshotToRoomSnapshot(
       {
         version: 1,
         room_code: "ROOM01",
-        game_state: "abandoned",
+        game_state: state,
         round_state: "idle",
         host_id: "550e8400-e29b-41d4-a716-446655440000",
         players: [],
@@ -138,7 +145,8 @@ describe("realtimeSnapshotToRoomSnapshot", () => {
 
     expect(result).toMatchObject({
       canStartGame: false,
-      modeLabel: "Game abandoned",
+      modeLabel,
+      outcome,
       phase: "ended",
     });
   });

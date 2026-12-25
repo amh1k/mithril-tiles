@@ -3,6 +3,9 @@ import type { RealtimeRoomSnapshot } from "@/features/realtime/protocol";
 
 export type RoomPhase = "lobby" | "active_round" | "round_cooldown" | "ended";
 
+/** How the game ended, "saving" while the result is not known yet. */
+export type GameOutcome = "saving" | "completed" | "abandoned" | "failed";
+
 export type RoomPlayer = {
   displayName: string;
   id: string;
@@ -23,6 +26,8 @@ export type RoomSnapshot = {
   drawerName: string | null;
   gameId?: string | null;
   modeLabel: string;
+  /** Null until the game is over. */
+  outcome: GameOutcome | null;
   phase: RoomPhase;
   players: RoomPlayer[];
   roundEndsAt: string | null;
@@ -39,7 +44,8 @@ export function createPlaceholderRoomSnapshot(
     drawerId: null,
     drawerName: null,
     gameId: null,
-    modeLabel: "Free draw",
+    modeLabel: "Lobby",
+    outcome: null,
     phase: "lobby",
     players: [
       {
@@ -86,6 +92,7 @@ export function realtimeSnapshotToRoomSnapshot(
               ? "Game abandoned"
               : "Game over"
             : "Lobby",
+    outcome: gameOutcome(snapshot.game_state),
     phase,
     players: snapshot.players.map((player) => ({
       displayName: player.display_name,
@@ -107,15 +114,27 @@ export function realtimeSnapshotToRoomSnapshot(
   };
 }
 
+function gameOutcome(
+  gameState: RealtimeRoomSnapshot["game_state"],
+): GameOutcome | null {
+  switch (gameState) {
+    case "ending":
+      return "saving";
+    case "completed":
+      return "completed";
+    case "abandoned":
+      return "abandoned";
+    case "end_failed":
+      return "failed";
+    default:
+      return null;
+  }
+}
+
 function roomPhaseFromRealtimeSnapshot(
   snapshot: RealtimeRoomSnapshot,
 ): RoomPhase {
-  if (
-    snapshot.game_state === "ending" ||
-    snapshot.game_state === "completed" ||
-    snapshot.game_state === "end_failed" ||
-    snapshot.game_state === "abandoned"
-  ) {
+  if (gameOutcome(snapshot.game_state) !== null) {
     return "ended";
   }
   if (
