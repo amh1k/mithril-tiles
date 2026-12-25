@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,7 +22,7 @@ const (
 	GameStateStarted   GameState = "started"
 	GameStateEnding    GameState = "ending"
 	GameStateCompleted GameState = "completed"
-	GameStateEndFailed GameState = "end_failed"
+	GameStateAbandoned GameState = "abandoned"
 )
 
 type RoundState string
@@ -43,7 +44,8 @@ type RoomPlayer struct {
 	Type        string    `json:"type"`
 	DisplayName string    `json:"display_name"`
 	AvatarURL   *string   `json:"avatar_url"`
-	Score       int       `json:"score"`
+	Score       int       `json:"score"`       // current round
+	TotalScore  int       `json:"total_score"` // whole game
 	IsConnected bool      `json:"is_connected"`
 }
 
@@ -155,7 +157,6 @@ type Room struct {
 	broadcast      chan string
 	listPlayers    chan *Player
 	startGame      chan gameStartCommand
-	gameStartDone  chan gameStartCompletion
 	directMessage  chan DirectMessage
 	snapshot       chan struct{}
 	correctGuesses int
@@ -168,8 +169,10 @@ type Room struct {
 	wordPackID     uuid.UUID
 	gameState      GameState
 	RoundState     RoundState
-	roundInfo      chan string
-	roundCancel    func()
+	roundTimer     *time.Timer
+	roundCancel    context.CancelFunc // stops hints
+	roundStartedAt time.Time
+	lastHint       string // latest guesser_word message of the round
 	done           chan struct{}
 	doneOnce       sync.Once
 	ctx            context.Context // canceled when the room closes
@@ -177,11 +180,12 @@ type Room struct {
 	gameLifecycle  GameLifecycle
 	settings       RoomSettings
 	deleteRoom     func(roomCode string)
-	endGame        chan struct{} // differnt from done
+	savedGameID    atomic.Pointer[uuid.UUID] // readable without mu, see abandonSavedGame
+	seatChanged    chan struct{}             // wakes waitForNextRound
 
 	//drawing
 	drawStroke   chan DrawStroke
-	trackDrawers map[*Player]int
+	trackDrawers map[principalScoreKey]bool
 
 	addBot          chan AddBotCommand
 	removeBot       chan RemoveBotCommand
@@ -191,8 +195,8 @@ type Room struct {
 	guessProvider   GuessProvider
 
 	//Scores
-	scoresMu     sync.Mutex
-	scores       map[*Player]int
+	// Both hold recorded game participants only, so everything in them can be saved.
+	scores       map[principalScoreKey]int // current round
 	globalScores map[principalScoreKey]PlayerFinalScore
 
 	//draw histroy (optional)
@@ -264,11 +268,10 @@ func buildRoom(
 		broadcast:       make(chan string),
 		listPlayers:     make(chan *Player),
 		startGame:       make(chan gameStartCommand),
-		gameStartDone:   make(chan gameStartCompletion, 1),
 		directMessage:   make(chan DirectMessage),
 		snapshot:        make(chan struct{}),
 		drawStroke:      make(chan DrawStroke, 256),
-		scores:          make(map[*Player]int),
+		scores:          make(map[principalScoreKey]int),
 		globalScores:    make(map[principalScoreKey]PlayerFinalScore),
 		sessions:        make(map[string]*SessionInfo),
 		messages:        messages,
@@ -278,11 +281,10 @@ func buildRoom(
 		RoundState:      RoundStateIdle,
 		correctGuesses:  0,
 		currentRoundNo:  0,
-		roundInfo:       make(chan string, 20),
 		gameLifecycle:   gameLifecycle,
 		settings:        DefaultRoomSettings(),
 		done:            make(chan struct{}),
-		endGame:         make(chan struct{}),
+		seatChanged:     make(chan struct{}, 1),
 		deleteRoom:      deleteRoom,
 		addBot:          make(chan AddBotCommand, 10),
 		removeBot:       make(chan RemoveBotCommand, 10),
@@ -291,7 +293,7 @@ func buildRoom(
 		drawingProvider: TemplateDrawingProvider{},
 		guessProvider:   DeterministicGuessProvider{},
 		botRuntimes:     make(map[uuid.UUID]*BotRuntime),
-		trackDrawers:    make(map[*Player]int),
+		trackDrawers:    make(map[principalScoreKey]bool),
 	}
 
 	return cr, nil
@@ -329,13 +331,6 @@ func (r *Room) Run() {
 			r.handleDrawStroke(stroke)
 		case command := <-r.startGame:
 			r.handleStartGame(command)
-		case completion := <-r.gameStartDone:
-			r.handleGameStartCompleted(completion)
-
-		case <-r.roundInfo:
-			r.goSafe("round end", r.endRound)
-		case <-r.endGame:
-			r.goSafe("game end", r.handleEndGame)
 
 		case command := <-r.addBot:
 			r.handleAddBot(command)
@@ -349,9 +344,6 @@ func (r *Room) Run() {
 			return
 		}
 	}
-}
-func (r *Room) GetScores() map[*Player]int {
-	return r.scores
 }
 
 // close must not take r.mu: it also runs after a panic that may still hold it.
@@ -500,9 +492,12 @@ func (r *Room) SubmitGuess(ctx context.Context, command SubmitGuessCommand) erro
 
 func (r *Room) startBotRuntimesForRound() {
 	r.stopBotRuntimes()
-	fmt.Println("Start bot runtimeForround called ")
 
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.RoundState != RoundStateStarted {
+		return
+	}
 	gameID := r.gameID
 	roundNo := r.currentRoundNo
 	word := r.currentWord
@@ -510,7 +505,6 @@ func (r *Room) startBotRuntimesForRound() {
 	if r.currentDrawer != nil {
 		drawerID = r.currentDrawer.Principal.ID()
 	}
-	runtimes := make([]*BotRuntime, 0)
 	for player := range r.players {
 		if player.Type != botPlayer || player.Principal.BotProfile == nil {
 			continue
@@ -525,17 +519,14 @@ func (r *Room) startBotRuntimesForRound() {
 			done:    make(chan struct{}),
 		}
 		r.botRuntimes[runtime.BotID] = runtime
-		runtimes = append(runtimes, runtime)
 		isDrawer := runtime.BotID == drawerID
 		drawerWord := ""
 		if isDrawer {
 			drawerWord = word
 		}
-		fmt.Println("Start bot runtimeForround called ")
 		metadata := BotActionMetadata{GameID: gameID, RoundNo: roundNo, BotID: runtime.BotID}
 		r.goSafe("bot runtime", func() { r.runBotRuntime(ctx, runtime, metadata, isDrawer, drawerWord) })
 	}
-	r.mu.Unlock()
 }
 
 func (r *Room) runBotRuntime(ctx context.Context, runtime *BotRuntime, metadata BotActionMetadata, isDrawer bool, word string) {

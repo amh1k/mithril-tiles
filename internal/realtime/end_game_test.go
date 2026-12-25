@@ -14,6 +14,7 @@ import (
 )
 
 type endGameLifecycleStub struct {
+	abandoned atomic.Int32
 	endGame func(context.Context, GameEndRequest) (*GameEndResult, error)
 }
 
@@ -43,7 +44,8 @@ func (s *endGameLifecycleStub) EndGame(
 }
 
 func (s *endGameLifecycleStub) AbandonGame(context.Context, GameAbandonRequest) error {
-	return errors.New("unexpected AbandonGame call")
+	s.abandoned.Add(1)
+	return nil
 }
 
 func TestPersistEndGameUsesFreshContextForRetry(t *testing.T) {
@@ -183,7 +185,7 @@ func TestPersistEndGameStopsDuringBackoffWhenRoomCloses(t *testing.T) {
 	}
 }
 
-func TestHandleEndGameMovesToFailedState(t *testing.T) {
+func TestHandleEndGameAbandonsGameWhenSaveFails(t *testing.T) {
 	lifecycle := &endGameLifecycleStub{
 		endGame: func(context.Context, GameEndRequest) (*GameEndResult, error) {
 			return nil, fmt.Errorf("%w: invalid final scores", ErrSaveNotRetryable)
@@ -199,13 +201,21 @@ func TestHandleEndGameMovesToFailedState(t *testing.T) {
 
 	room.handleEndGame()
 
-	if room.gameState != GameStateEndFailed {
-		t.Fatalf("expected game state %q, got %q", GameStateEndFailed, room.gameState)
+	if room.gameState != GameStateAbandoned {
+		t.Fatalf("expected game state %q, got %q", GameStateAbandoned, room.gameState)
 	}
 	select {
 	case <-room.broadcast:
 	default:
 		t.Fatal("expected clients to receive a completion-failure message")
+	}
+	if lifecycle.abandoned.Load() != 1 {
+		t.Fatal("expected the saved game to be marked abandoned")
+	}
+	select {
+	case <-room.done:
+	default:
+		t.Fatal("expected the room to be freed")
 	}
 }
 

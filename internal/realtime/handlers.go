@@ -1,13 +1,9 @@
 package realtime
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"log/slog"
 	"math/rand"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -86,12 +82,10 @@ func (r *Room) handleJoin(request joinRequest) {
 		r.HostPlayer = player
 	}
 	r.mu.Unlock()
-	r.scoresMu.Lock()
-	key := newPrincipalScoreKey(player.Principal)
-	if _, exists := r.globalScores[key]; !exists {
-		r.globalScores[key] = PlayerFinalScore{Principal: player.Principal}
+	select {
+	case r.seatChanged <- struct{}{}:
+	default:
 	}
-	r.scoresMu.Unlock()
 	player.markActive()
 	if request.player.Type != botPlayer {
 		r.sendHistory(player, 10)
@@ -132,10 +126,6 @@ func (r *Room) handleLeave(player *Player) {
 	}
 	playerCount := len(r.players)
 	r.mu.Unlock()
-
-	r.scoresMu.Lock()
-	delete(r.scores, player)
-	r.scoresMu.Unlock()
 
 	fmt.Printf("%s left (total: %d)\n", player.Principal.DisplayName(), playerCount)
 	if player.Type != botPlayer {
@@ -200,37 +190,9 @@ func (r *Room) handleDirectMessage(dm DirectMessage) {
 		fmt.Printf("Couldn't deliver DM to %s\n", dm.toClient.Principal.DisplayName())
 	}
 }
-func (r *Room) startGuesserWord(word string, roundNumber int) {
-	roundCtx, roundCancel := context.WithCancel(context.Background())
 
-	r.mu.Lock()
-	previousRoundCancel := r.roundCancel
-	r.roundCancel = roundCancel
-	r.mu.Unlock()
-
-	if previousRoundCancel != nil {
-		previousRoundCancel()
-	}
-
-	r.goSafe("hints", func() { r.sendGuesserWord(word, roundNumber, roundCtx) })
-}
-
-func (r *Room) cancelGuesserWord() {
-	r.mu.Lock()
-	roundCancel := r.roundCancel
-	r.roundCancel = nil
-	r.mu.Unlock()
-
-	if roundCancel != nil {
-		roundCancel()
-	}
-}
-
-func (r *Room) sendDrawerWord(
-	drawer *Player,
-	word string,
-	roundNumber int,
-) {
+// sendDrawerWordLocked tells the drawer, and nobody else, what to draw.
+func (r *Room) sendDrawerWordLocked() {
 	payload := struct {
 		Type string `json:"type"`
 		Data struct {
@@ -240,25 +202,25 @@ func (r *Room) sendDrawerWord(
 	}{
 		Type: "drawer_word",
 	}
-	payload.Data.Word = word
-	payload.Data.RoundNumber = roundNumber
+	payload.Data.Word = r.currentWord
+	payload.Data.RoundNumber = r.currentRoundNo
 
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
-	r.handleDirectMessage(DirectMessage{
-		toClient: drawer,
-		message:  string(data),
-	})
+	r.currentDrawer.send(string(data))
 }
 
 func (r *Room) handleSnapshotRequest() {
 	r.mu.Lock()
-	recipients := make([]*Player, 0, len(r.players))
-	for player := range r.players {
-		recipients = append(recipients, player)
-	}
+	defer r.mu.Unlock()
+	r.broadcastSnapshotLocked()
+}
+
+// broadcastSnapshotLocked sends under the lock so that snapshots arrive in the
+// order of the states they describe.
+func (r *Room) broadcastSnapshotLocked() {
 	snapshot := RoomSnapshot{
 		Version:    1,
 		RoomCode:   r.roomCode,
@@ -272,12 +234,14 @@ func (r *Room) handleSnapshotRequest() {
 		snapshot.HostID = r.HostPlayer.Principal.ID()
 	}
 	for player := range r.players {
-		avatarURL := playerAvatarURL(player.Principal)
+		key := newPrincipalScoreKey(player.Principal)
 		snapshot.Players = append(snapshot.Players, RoomPlayer{
 			ID:          player.Principal.ID(),
 			Type:        string(player.Principal.Type),
 			DisplayName: player.Principal.DisplayName(),
-			AvatarURL:   avatarURL,
+			AvatarURL:   playerAvatarURL(player.Principal),
+			Score:       r.scores[key],
+			TotalScore:  r.globalScores[key].Points,
 			IsConnected: true,
 		})
 	}
@@ -287,23 +251,12 @@ func (r *Room) handleSnapshotRequest() {
 			WordPackID:     r.wordPackID,
 			RoundNumber:    r.currentRoundNo,
 			TotalRounds:    totalRounds,
-			RoundStartedAt: r.startTime,
-			RoundEndsAt:    r.startTime.Add(r.settings.RoundDuration),
+			RoundStartedAt: r.roundStartedAt,
+			RoundEndsAt:    r.roundStartedAt.Add(r.settings.RoundDuration),
 		}
 		if r.currentDrawer != nil {
 			snapshot.Game.DrawerID = r.currentDrawer.Principal.ID()
 		}
-	}
-	r.mu.Unlock()
-
-	r.scoresMu.Lock()
-	scores := make(map[uuid.UUID]int, len(r.scores))
-	for player, score := range r.scores {
-		scores[player.Principal.ID()] = score
-	}
-	r.scoresMu.Unlock()
-	for i := range snapshot.Players {
-		snapshot.Players[i].Score = scores[snapshot.Players[i].ID]
 	}
 
 	payload := struct {
@@ -317,12 +270,63 @@ func (r *Room) handleSnapshotRequest() {
 	if err != nil {
 		return
 	}
-	for _, player := range recipients {
-		r.handleDirectMessage(DirectMessage{
-			toClient: player,
-			message:  string(data),
-		})
+	for _, player := range r.connectedPlayersLocked() {
+		player.send(string(data))
 	}
+}
+
+// send queues a message without blocking and reports whether it was queued.
+// Bots have no connection and receive nothing.
+func (player *Player) send(message string) bool {
+	if player.Type == botPlayer {
+		return false
+	}
+	select {
+	case player.Outgoing <- message:
+		return true
+	default:
+		return false
+	}
+}
+
+func samePlayer(a, b *Player) bool {
+	return a != nil && b != nil &&
+		newPrincipalScoreKey(a.Principal) == newPrincipalScoreKey(b.Principal)
+}
+
+// seatLocked returns the player holding the seat of a principal, if any.
+func (r *Room) seatLocked(key principalScoreKey) *Player {
+	for player := range r.players {
+		if newPrincipalScoreKey(player.Principal) == key {
+			return player
+		}
+	}
+	return nil
+}
+
+func (r *Room) connectedPlayersLocked() []*Player {
+	players := make([]*Player, 0, len(r.players))
+	for player := range r.players {
+		players = append(players, player)
+	}
+	return players
+}
+
+func (r *Room) principalsLocked() []data.Principal {
+	principals := make([]data.Principal, 0, len(r.players))
+	for player := range r.players {
+		principals = append(principals, player.Principal)
+	}
+	return principals
+}
+
+func (r *Room) hasHumansLocked() bool {
+	for player := range r.players {
+		if player.Type != botPlayer {
+			return true
+		}
+	}
+	return false
 }
 
 func playerAvatarURL(principal data.Principal) *string {
@@ -482,542 +486,4 @@ func (r *Room) canJoin() bool {
 
 	return true
 
-}
-func (r *Room) CanStart() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.players) <= 1 {
-		return false
-	}
-	return true
-}
-
-func (r *Room) endRound() {
-	r.cancelGuesserWord()
-	r.stopBotRuntimes()
-
-	r.mu.Lock()
-	drawer := r.currentDrawer
-	gameID := r.gameID
-	roundNumber := r.currentRoundNo
-	r.mu.Unlock()
-
-	r.scoresMu.Lock()
-	if drawer != nil {
-		if _, eligible := r.scores[drawer]; eligible {
-			drawerBonus := r.correctGuesses * 2
-			r.scores[drawer] += drawerBonus
-
-			key := newPrincipalScoreKey(drawer.Principal)
-			finalScore := r.globalScores[key]
-			finalScore.Principal = drawer.Principal
-			finalScore.Points += drawerBonus
-			r.globalScores[key] = finalScore
-		}
-	}
-
-	scores := make([]PlayerRoundScore, 0, len(r.scores))
-	for player, points := range r.scores {
-		scores = append(scores, PlayerRoundScore{
-			Principal: player.Principal,
-			Points:    points,
-		})
-	}
-	r.scoresMu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	err := r.gameLifecycle.EndRound(ctx, RoundEndRequest{
-		GameID:      gameID,
-		RoomCode:    r.roomCode,
-		RoundNumber: roundNumber,
-		EndedAt:     time.Now(),
-		Scores:      scores,
-	})
-	if err != nil {
-		fmt.Printf("failed to end round in room %s: %v\n", r.roomCode, err)
-		return
-	}
-	r.mu.Lock()
-	r.currentWord = ""
-	r.RoundState = RoundStateIdle
-	r.mu.Unlock()
-	// close(r.done)
-	r.broadcast <- fmt.Sprintf("Round%d has ended", r.currentRoundNo)
-	r.handleSnapshotRequest()
-	timer := time.NewTimer(r.settings.InterRoundPause)
-	if r.currentRoundNo == totalRounds {
-		select {
-		case r.endGame <- struct{}{}:
-			return
-		case <-r.done:
-			return
-
-		}
-
-	}
-	select {
-	case <-timer.C:
-		r.startRound()
-	case <-r.done:
-		return
-	}
-}
-
-func (r *Room) startRound() {
-	fmt.Println("Start round called")
-	r.mu.Lock()
-	if r.gameState != GameStateStarted || len(r.players) < 2 {
-		r.mu.Unlock()
-		return
-	}
-	gameID := r.gameID
-	roundNumber := r.currentRoundNo + 1
-	players := make([]*Player, 0, len(r.players))
-	drawerCandidates := make([]*Player, 0, len(r.players))
-	for player := range r.players {
-		players = append(players, player)
-		if _, hasDrawn := r.trackDrawers[player]; !hasDrawn {
-			drawerCandidates = append(drawerCandidates, player)
-		}
-	}
-	if len(drawerCandidates) == 0 {
-		clear(r.trackDrawers)
-		drawerCandidates = append(drawerCandidates, players...)
-	}
-	drawer := drawerCandidates[rand.Intn(len(drawerCandidates))]
-	r.trackDrawers[drawer] = 1
-	r.mu.Unlock()
-	participants := make([]data.Principal, 0, len(players))
-	for _, player := range players {
-		participants = append(participants, player.Principal)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	result, err := r.gameLifecycle.StartRound(ctx, RoundStartRequest{
-		GameID:          gameID,
-		RoomCode:        r.roomCode,
-		RoundNumber:     roundNumber,
-		Drawer:          drawer.Principal,
-		Participants:    participants,
-		DurationSeconds: r.settings.roundSeconds(),
-	})
-	if err != nil {
-		fmt.Printf("failed to start round in room %s: %v\n", r.roomCode, err)
-		return
-	}
-	r.scoresMu.Lock()
-	r.scores = make(map[*Player]int, len(players))
-	for _, player := range players {
-		r.scores[player] = 0
-	}
-	r.correctGuesses = 0
-	r.scoresMu.Unlock()
-
-	r.mu.Lock()
-	r.currentRoundNo = roundNumber
-	r.currentDrawer = drawer
-	r.currentWord = result.Word
-	r.startTime = result.StartedAt
-	r.RoundState = RoundStateStarted
-	r.mu.Unlock()
-	r.startBotRuntimesForRound()
-	r.sendDrawerWord(drawer, result.Word, roundNumber)
-	r.startGuesserWord(result.Word, roundNumber)
-
-	r.broadcast <- fmt.Sprintf("Round%d has started", r.currentRoundNo)
-
-	r.handleSnapshotRequest()
-
-	r.afterSafe(r.settings.RoundDuration, "round timer", func() {
-		select {
-		case r.roundInfo <- "end round":
-		case <-r.done:
-			return
-		default:
-		}
-	})
-}
-
-func (r *Room) handleStartGame(command gameStartCommand) {
-	r.mu.Lock()
-	var err error
-	switch {
-	case r.gameState == GameStateStarting:
-		err = ErrGameStartInProgress
-	case r.gameState != GameStateIdle && r.gameState != GameStateCompleted:
-		fmt.Println(r.gameState)
-		err = ErrGameAlreadyStarted
-	case len(r.players) < 2:
-		err = ErrNotEnoughPlayers
-	case r.HostPlayer == nil || r.HostPlayer.Principal.ID() != command.request.RequestedBy:
-		err = ErrOnlyHostCanStart
-	}
-	if err != nil {
-		r.mu.Unlock()
-		command.result <- GameStartResult{Err: err}
-		return
-	}
-
-	r.gameState = GameStateStarting
-	players := make([]*Player, 0, len(r.players))
-	for player := range r.players {
-		_, exists := r.trackDrawers[player]
-		if !exists {
-			players = append(players, player)
-
-		}
-
-	}
-	host := r.HostPlayer
-	drawer := players[rand.Intn(len(players))]
-	r.trackDrawers[drawer] = 1
-	r.mu.Unlock()
-	r.handleSnapshotRequest()
-
-	participants := make([]data.Principal, 0, len(players))
-	for _, player := range players {
-		participants = append(participants, player.Principal)
-	}
-
-	r.goSafe("game start", func() {
-		result, err := r.gameLifecycle.StartGame(
-			command.ctx,
-			GamePersistenceRequest{
-				RoomCode:         r.roomCode,
-				WordPackID:       command.request.WordPackID,
-				SettingsSnapshot: command.request.SettingsSnapshot,
-				Host:             host.Principal,
-				Participants:     participants,
-				Drawer:           drawer.Principal,
-				DurationSeconds:  r.settings.roundSeconds(),
-			},
-		)
-		completion := gameStartCompletion{
-			command:     command,
-			persistence: result,
-			drawer:      drawer,
-			players:     players,
-			err:         err,
-		}
-		select {
-		case r.gameStartDone <- completion:
-		case <-r.done:
-		}
-	})
-}
-
-func (r *Room) handleGameStartCompleted(completion gameStartCompletion) {
-	if completion.err != nil {
-		r.mu.Lock()
-		r.gameState = GameStateStarted
-		fmt.Println(completion.err)
-		r.mu.Unlock()
-		completion.command.result <- GameStartResult{Err: completion.err}
-		return
-	}
-
-	result := completion.persistence
-	r.scoresMu.Lock()
-	r.scores = make(map[*Player]int, len(completion.players))
-	for _, player := range completion.players {
-		r.scores[player] = 0
-	}
-	r.correctGuesses = 0
-	r.scoresMu.Unlock()
-
-	r.mu.Lock()
-	r.gameState = GameStateStarted
-	r.gameID = result.Game.ID
-	r.wordPackID = result.Game.WordPackID
-	r.currentRoundNo = result.Round.RoundNumber
-	r.currentDrawer = completion.drawer
-	r.currentWord = result.Word
-	r.startTime = result.Round.StartedAt
-	r.RoundState = RoundStateStarted
-	r.mu.Unlock()
-
-	r.sendDrawerWord(completion.drawer, result.Word, result.Round.RoundNumber)
-	r.startGuesserWord(result.Word, result.Round.RoundNumber)
-	r.startBotRuntimesForRound()
-	r.handleBroadcast(fmt.Sprintf("Round%d has started", result.Round.RoundNumber))
-	r.handleSnapshotRequest()
-
-	r.afterSafe(r.settings.RoundDuration, "round timer", func() {
-		select {
-		case r.roundInfo <- "end round":
-		case <-r.done:
-		default:
-		}
-	})
-
-	completion.command.result <- GameStartResult{
-		Game:         result.Game,
-		Participants: result.Participants,
-		Round:        result.Round,
-	}
-}
-
-func (r *Room) handleCorrectGuess(player *Player) {
-	r.scoresMu.Lock()
-	if _, eligible := r.scores[player]; !eligible {
-		r.scoresMu.Unlock()
-		return
-	}
-	if r.scores[player] > 0 {
-		r.scoresMu.Unlock()
-		select {
-		case player.Outgoing <- "You have already guessed brother":
-		default:
-		}
-		return
-	}
-	select {
-	case player.Outgoing <- "Correct Guess! Congrats":
-	default:
-	}
-	pointsAwarded := r.settings.pointsAfter(time.Since(r.startTime))
-	key := newPrincipalScoreKey(player.Principal)
-	finalScore := r.globalScores[key]
-	finalScore.Principal = player.Principal
-	finalScore.Points += pointsAwarded
-	r.scores[player] += pointsAwarded
-	r.globalScores[key] = finalScore
-	r.correctGuesses++
-	r.scoresMu.Unlock()
-
-	r.publishGuessResult(player, pointsAwarded)
-}
-
-func (r *Room) publishGuessResult(player *Player, pointsAwarded int) {
-	payload := struct {
-		Type string `json:"type"`
-		Data struct {
-			ParticipantID string `json:"participant_id"`
-			DisplayName   string `json:"display_name"`
-			Correct       bool   `json:"correct"`
-			PointsAwarded int    `json:"points_awarded"`
-		} `json:"data"`
-	}{
-		Type: "guess_result",
-	}
-	payload.Data.ParticipantID = player.Principal.ID().String()
-	payload.Data.DisplayName = player.Principal.DisplayName()
-	payload.Data.Correct = true
-	payload.Data.PointsAwarded = pointsAwarded
-
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return
-	}
-	r.broadcastRealtimeEvent(string(encoded))
-}
-
-func (r *Room) handleGuess(command SubmitGuessCommand) {
-	guess := strings.ToLower(strings.TrimSpace(command.Text))
-	if guess == "" || len(guess) > 128 {
-		return
-	}
-
-	r.mu.Lock()
-	if r.gameID != command.GameID ||
-		r.currentRoundNo != command.RoundNo ||
-		r.RoundState != RoundStateStarted {
-		r.mu.Unlock()
-		return
-	}
-
-	var player *Player
-	for candidate := range r.players {
-		if candidate.Principal.ID() == command.ParticipantID {
-			player = candidate
-			break
-		}
-	}
-	if player == nil {
-		r.mu.Unlock()
-		return
-	}
-	if r.currentDrawer == player {
-		r.mu.Unlock()
-		select {
-		case player.Outgoing <- "You are the drawer! You cant guess!":
-		default:
-		}
-		return
-	}
-	targetWord := strings.ToLower(strings.TrimSpace(r.currentWord))
-	r.mu.Unlock()
-
-	if guess != targetWord {
-		select {
-		case player.Outgoing <- "Wrong Guess":
-		default:
-		}
-		return
-	}
-
-	r.handleCorrectGuess(player)
-}
-
-func (r *Room) handleEndGame() {
-	if !r.beginEndGame() {
-		return
-	}
-	r.stopBotRuntimes()
-
-	r.mu.Lock()
-	gameID := r.gameID
-	r.mu.Unlock()
-	request := GameEndRequest{
-		GameID:   gameID,
-		RoomCode: r.roomCode,
-		Scores:   r.finalScoreSnapshot(),
-	}
-
-	_, err := r.persistEndGame(request)
-	if err != nil {
-		if errors.Is(err, ErrRoomClosed) {
-			return
-		}
-		r.setGameState(GameStateEndFailed)
-		r.handleSnapshotRequest()
-		slog.Error(
-			"game completion failed",
-			"room_code", r.roomCode,
-			"game_id", gameID,
-			"error", err,
-		)
-		select {
-		case r.broadcast <- "Game completion failed. The room has been frozen for recovery.":
-		case <-r.done:
-		}
-		return
-	}
-
-	r.setGameState(GameStateCompleted)
-	r.handleSnapshotRequest()
-	select {
-	case r.broadcast <- "Game has ended":
-	case <-r.done:
-		return
-	}
-	timer := time.NewTimer(r.settings.FinishedRoomLinger)
-	select {
-	case <-timer.C:
-		if r.deleteRoom != nil {
-			r.deleteRoom(r.roomCode)
-		}
-		r.close()
-	}
-
-}
-
-func (r *Room) persistEndGame(request GameEndRequest) (*GameEndResult, error) {
-	policy := r.settings.SaveRetry.normalized()
-	var lastErr error
-	for attempt := 1; attempt <= policy.MaxAttempts; attempt++ {
-		select {
-		case <-r.done:
-			return nil, ErrRoomClosed
-		default:
-		}
-
-		attemptCtx, cancel := context.WithTimeout(context.Background(), policy.AttemptTimeout)
-		go func() {
-			select {
-			case <-r.done:
-				cancel()
-			case <-attemptCtx.Done():
-			}
-		}()
-		result, err := r.gameLifecycle.EndGame(attemptCtx, request)
-		cancel()
-		if err == nil {
-			if attempt > 1 {
-				slog.Info(
-					"game completion recovered",
-					"room_code", request.RoomCode,
-					"game_id", request.GameID,
-					"attempt", attempt,
-				)
-			}
-			return result, nil
-		}
-		select {
-		case <-r.done:
-			return nil, ErrRoomClosed
-		default:
-		}
-
-		lastErr = err
-		retryable := !errors.Is(err, ErrSaveNotRetryable)
-		slog.Warn(
-			"game completion attempt failed",
-			"room_code", request.RoomCode,
-			"game_id", request.GameID,
-			"attempt", attempt,
-			"max_attempts", policy.MaxAttempts,
-			"retryable", retryable,
-			"error", err,
-		)
-		if !retryable {
-			return nil, err
-		}
-		if attempt == policy.MaxAttempts {
-			break
-		}
-
-		timer := time.NewTimer(policy.backoffAfter(attempt))
-		select {
-		case <-timer.C:
-		case <-r.done:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			return nil, ErrRoomClosed
-		}
-	}
-
-	return nil, fmt.Errorf(
-		"%w after %d attempts: %w",
-		ErrSaveRetriesExhausted,
-		policy.MaxAttempts,
-		lastErr,
-	)
-}
-
-func (r *Room) finalScoreSnapshot() []PlayerFinalScore {
-	r.scoresMu.Lock()
-	defer r.scoresMu.Unlock()
-
-	scores := make([]PlayerFinalScore, 0, len(r.globalScores))
-	for _, score := range r.globalScores {
-		scores = append(scores, score)
-	}
-	return scores
-}
-
-func (r *Room) beginEndGame() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if r.gameState != GameStateStarted {
-		return false
-	}
-
-	r.gameState = GameStateEnding
-	r.RoundState = RoundStateIdle
-	return true
-}
-
-func (r *Room) setGameState(state GameState) {
-	r.mu.Lock()
-	r.gameState = state
-	r.mu.Unlock()
 }
