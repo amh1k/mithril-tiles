@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  Bot,
   Check,
   Clock,
   Copy,
@@ -14,7 +13,6 @@ import {
   Palette,
   Play,
   Send,
-  ShieldCheck,
   Trophy,
   Users,
   X,
@@ -26,7 +24,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type FormEvent,
   type UIEvent,
 } from "react";
@@ -46,12 +43,7 @@ import {
   DrawingCanvas,
 } from "@/features/drawing/drawing-canvas";
 import { useRoomSocket } from "@/features/realtime/use-room-socket";
-import {
-  addBotToRoom,
-  fetchActiveBotProfiles,
-  removeBotFromRoom,
-  type BotProfile,
-} from "@/features/rooms/bot-profiles";
+import { BotLobbyControls } from "@/features/rooms/bot-lobby-controls";
 import {
   ConnectionNotice,
   RoomSynchronizingPanel,
@@ -62,11 +54,11 @@ import {
   fetchParticipantPrincipal,
   type ResolvedGameFinalScore,
 } from "@/features/rooms/final-scores";
+import { PlayerCard } from "@/features/rooms/player-card";
 import type { RoomCode } from "@/features/rooms/room-code";
 import {
   createPlaceholderRoomSnapshot,
   realtimeSnapshotToRoomSnapshot,
-  type RoomPlayer,
 } from "@/features/rooms/room-state";
 import { RoundTimer, useRoundTimer } from "@/features/rooms/round-timer";
 import {
@@ -74,6 +66,7 @@ import {
   useRoundTransition,
 } from "@/features/rooms/round-transition";
 import { startGameResponseSchema } from "@/features/rooms/start-game";
+import { useBotControls } from "@/features/rooms/use-bot-controls";
 import {
   playableWordPacks,
   wordPacksResponseSchema,
@@ -134,13 +127,6 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
   const [wordPacks, setWordPacks] = useState<WordPack[]>([]);
   const [wordPack, setWordPack] = useState<WordPack | null>(null);
   const [selectedWordPackId, setSelectedWordPackId] = useState("");
-  const [botProfiles, setBotProfiles] = useState<BotProfile[]>([]);
-  const [botProfilesStatus, setBotProfilesStatus] = useState<
-    "idle" | "loading" | "ready" | "failed"
-  >("idle");
-  const [selectedBotProfileId, setSelectedBotProfileId] = useState("");
-  const [pendingBotProfileId, setPendingBotProfileId] = useState<string | null>(null);
-  const [botControlError, setBotControlError] = useState<string | null>(null);
   const [wordPackStatus, setWordPackStatus] = useState<
     "idle" | "preparing" | "ready" | "failed"
   >("idle");
@@ -200,35 +186,10 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
     );
   }, [principal.id, setRoomSnapshot, socket.roomSnapshot]);
 
-  useEffect(() => {
-    if (!isCurrentPlayerHost || roomSnapshot.phase !== "lobby") {
-      return;
-    }
-
-    const controller = new AbortController();
-
-    async function loadBotProfiles() {
-      setBotProfilesStatus("loading");
-      try {
-        const profiles = await fetchActiveBotProfiles(controller.signal);
-        setBotProfiles(profiles);
-        setSelectedBotProfileId((currentID) => currentID || profiles[0]?.id || "");
-        setBotProfilesStatus("ready");
-      } catch (error) {
-        if (controller.signal.aborted) {
-          return;
-        }
-        setBotControlError(
-          error instanceof Error ? error.message : "Bot profiles could not be loaded.",
-        );
-        setBotProfilesStatus("failed");
-      }
-    }
-
-    void loadBotProfiles();
-
-    return () => controller.abort();
-  }, [isCurrentPlayerHost, roomSnapshot.phase]);
+  const botControls = useBotControls({
+    enabled: isCurrentPlayerHost && roomSnapshot.phase === "lobby",
+    roomCode,
+  });
 
   useEffect(() => {
     if (socket.status !== "connected") {
@@ -539,33 +500,6 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
     roomSnapshot.phase === "active_round" &&
     socket.status === "connected";
 
-  async function handleAddBot(botProfileId: string) {
-    if (botProfileId === "") {
-      return;
-    }
-    setBotControlError(null);
-    setPendingBotProfileId(botProfileId);
-    try {
-      await addBotToRoom(roomCode, botProfileId);
-    } catch (error) {
-      setBotControlError(error instanceof Error ? error.message : "Bot could not be added.");
-    } finally {
-      setPendingBotProfileId(null);
-    }
-  }
-
-  async function handleRemoveBot(botProfileId: string) {
-    setBotControlError(null);
-    setPendingBotProfileId(botProfileId);
-    try {
-      await removeBotFromRoom(roomCode, botProfileId);
-    } catch (error) {
-      setBotControlError(error instanceof Error ? error.message : "Bot could not be removed.");
-    } finally {
-      setPendingBotProfileId(null);
-    }
-  }
-
   if (socket.hasReceivedSnapshot === false) {
     return (
       <RoomSynchronizingPanel
@@ -725,15 +659,15 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
                 </p>
                 {roomSnapshot.phase === "lobby" && (
                   <BotLobbyControls
-                    botProfiles={botProfiles}
-                    errorMessage={botControlError}
-                    onAdd={handleAddBot}
-                    onRemove={handleRemoveBot}
-                    onSelect={setSelectedBotProfileId}
-                    pendingBotProfileId={pendingBotProfileId}
+                    botProfiles={botControls.botProfiles}
+                    errorMessage={botControls.errorMessage}
+                    onAdd={botControls.addBot}
+                    onRemove={botControls.removeBot}
+                    onSelect={botControls.selectBotProfile}
+                    pendingBotProfileId={botControls.pendingBotProfileId}
                     players={roomSnapshot.players}
-                    selectedBotProfileId={selectedBotProfileId}
-                    status={botProfilesStatus}
+                    selectedBotProfileId={botControls.selectedBotProfileId}
+                    status={botControls.status}
                   />
                 )}
               </div>
@@ -993,92 +927,6 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
   );
 }
 
-type BotLobbyControlsProps = {
-  botProfiles: BotProfile[];
-  errorMessage: string | null;
-  onAdd: (botProfileId: string) => void;
-  onRemove: (botProfileId: string) => void;
-  onSelect: (botProfileId: string) => void;
-  pendingBotProfileId: string | null;
-  players: RoomPlayer[];
-  selectedBotProfileId: string;
-  status: "idle" | "loading" | "ready" | "failed";
-};
-
-function BotLobbyControls({
-  botProfiles,
-  errorMessage,
-  onAdd,
-  onRemove,
-  onSelect,
-  pendingBotProfileId,
-  players,
-  selectedBotProfileId,
-  status,
-}: BotLobbyControlsProps) {
-  const roomBotIDs = new Set(
-    players.filter((player) => player.principalType === "bot").map((player) => player.id),
-  );
-  const availableProfiles = botProfiles.filter((profile) => !roomBotIDs.has(profile.id));
-  const roomBots = players.filter((player) => player.principalType === "bot");
-  const isPending = pendingBotProfileId !== null;
-  const selectedAvailableProfileId = availableProfiles.some(
-    (profile) => profile.id === selectedBotProfileId,
-  )
-    ? selectedBotProfileId
-    : (availableProfiles[0]?.id ?? "");
-
-  return (
-    <div className="space-y-2.5 border-t border-[#bba88d]/15 pt-3">
-      <p className="text-[0.65rem] font-bold uppercase tracking-[0.18em] text-[#a98d63]">Bot retainers</p>
-      <div className="flex gap-2">
-        <select
-          aria-label="Bot profile"
-          className="h-9 min-w-0 flex-1 rounded-lg border border-[#c89b52]/60 bg-[#3a281b] px-2 text-sm font-medium text-[#f6e8d0] outline-none focus:border-[#e0b66f] focus:ring-2 focus:ring-[#c89b52]/30"
-          disabled={status !== "ready" || isPending || availableProfiles.length === 0}
-          onChange={(event) => onSelect(event.target.value)}
-          value={selectedAvailableProfileId}
-        >
-          {availableProfiles.length === 0 ? (
-            <option value="">No bots available</option>
-          ) : (
-            availableProfiles.map((profile) => (
-              <option key={profile.id} value={profile.id}>
-                {profile.name} ({profile.difficulty})
-              </option>
-            ))
-          )}
-        </select>
-        <Button
-          className="border border-[#f1d59a]/55 bg-[#c89b52] font-semibold text-[#21160e] hover:bg-[#e0b66f]"
-          disabled={isPending || selectedAvailableProfileId === "" || status !== "ready"}
-          onClick={() => onAdd(selectedAvailableProfileId)}
-          size="sm"
-          type="button"
-        >
-          {pendingBotProfileId === selectedAvailableProfileId ? "Adding..." : "Add bot"}
-        </Button>
-      </div>
-      {status === "loading" && <p className="text-xs text-[#cdbb9f]/65">Consulting the bot roster...</p>}
-      {errorMessage !== null && <p className="text-xs text-[#f0c39b]">{errorMessage}</p>}
-      {roomBots.map((bot) => (
-        <div key={bot.id} className="flex items-center justify-between gap-2 rounded-lg border border-[#bba88d]/15 bg-[#bba88d]/5 px-2.5 py-2 text-sm">
-          <span className="truncate text-[#e4d4bc]">{bot.displayName}</span>
-          <Button
-            className="border border-[#c46f64]/55 bg-[#4a1f1b] text-[#ffd9d4] hover:bg-[#642b25]"
-            disabled={isPending}
-            onClick={() => onRemove(bot.id)}
-            size="xs"
-            type="button"
-          >
-            {pendingBotProfileId === bot.id ? "Removing..." : "Remove"}
-          </Button>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 function MaskedWordDisplay({ word }: { word: string }) {
   const [previousWord, setPreviousWord] = useState(word);
 
@@ -1132,65 +980,6 @@ function StatusTile({ icon: Icon, label, value }: StatusTileProps) {
         {value}
       </p>
     </div>
-  );
-}
-
-type PlayerCardProps = {
-  player: RoomPlayer;
-  rank: number;
-};
-
-function PlayerCard({ player, rank }: PlayerCardProps) {
-  return (
-    <div
-      className="player-card-enter rounded-xl border border-[#8f6a43]/55 bg-[#352318] p-3 text-[#f6e8d0] transition-[border-color,background-color,box-shadow] duration-200 hover:border-[#c19a62] hover:bg-[#3d291c] hover:shadow-sm dark:bg-[#352318] dark:text-[#f6e8d0]"
-      style={{ "--player-index": rank - 1 } as CSSProperties}
-    >
-      <div className="flex items-center gap-3">
-        <div className="relative">
-          <div className="flex size-10 items-center justify-center rounded-full border border-[#946440]/45 bg-[#2b1e12] font-heading text-xs font-semibold text-[#e4d4bc]">
-            {player.displayName.slice(0, 2).toUpperCase()}
-          </div>
-          <span className="absolute -bottom-1 -right-1 flex size-4 items-center justify-center rounded-full border border-[#946440] bg-[#bba88d] text-[0.6rem] font-bold text-[#2b1e12]">
-            {rank}
-          </span>
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-2">
-            <p className="truncate text-sm font-semibold text-[#fff1d6]">{player.displayName}</p>
-            <span
-              key={player.score}
-              className="score-pop inline-block text-xs font-bold text-[#d7bd89]"
-              aria-label={`${player.score} points`}
-            >
-              {player.score} pts
-            </span>
-          </div>
-          <div className="mt-1 flex flex-wrap gap-1.5">
-            {player.isHost && <PlayerBadge icon={Crown} label="Host" />}
-            {player.isDrawer && <PlayerBadge icon={Palette} label="Drawer" />}
-            <PlayerBadge
-              icon={player.principalType === "bot" ? Bot : ShieldCheck}
-              label={player.principalType === "bot" ? "Bot" : player.principalType}
-            />
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-type PlayerBadgeProps = {
-  icon: LucideIcon;
-  label: string;
-};
-
-function PlayerBadge({ icon: Icon, label }: PlayerBadgeProps) {
-  return (
-    <span className="status-enter inline-flex items-center gap-1 rounded-full border border-[#a98252]/45 bg-[#24170f] px-2 py-0.5 text-[0.65rem] font-semibold capitalize text-[#e0cda9]">
-      <Icon className="size-3" aria-hidden="true" />
-      {label}
-    </span>
   );
 }
 
