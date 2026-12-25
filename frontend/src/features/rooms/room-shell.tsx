@@ -21,7 +21,7 @@ import {
   type GameOutcome,
   type RoomSnapshot,
 } from "@/features/rooms/room-state";
-import { RoundTimer, useRoundTimer } from "@/features/rooms/round-timer";
+import { RoundTimer } from "@/features/rooms/round-timer";
 import {
   RoundTransitionOverlay,
   useRoundTransition,
@@ -55,7 +55,6 @@ function Room({ principal, roomCode }: RoomShellProps) {
     [principal, socket.roomSnapshot],
   );
   const socketStatusLabel = formatSocketStatus(socket.status);
-  const roundTimer = useRoundTimer(roomSnapshot);
   const roundTransition = useRoundTransition(roomSnapshot);
   const isCurrentPlayerHost = roomSnapshot.players.some(
     (player) => player.id === principal.id && player.isHost,
@@ -195,7 +194,7 @@ function Room({ principal, roomCode }: RoomShellProps) {
         }
       />
 
-      <RoundTimer timer={roundTimer} />
+      <RoundTimer roomSnapshot={roomSnapshot} />
 
       <RoundTransitionOverlay transition={roundTransition} />
 

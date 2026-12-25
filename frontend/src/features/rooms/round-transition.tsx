@@ -1,8 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
+import { buttonVariants } from "@/components/ui/button";
 import type { RoomSnapshot } from "@/features/rooms/room-state";
+
+const LONG_WAIT_MS = 15_000;
 
 type RoundTransition = {
   key: string;
@@ -125,7 +129,33 @@ export function RoundTransitionOverlay({ transition }: RoundTransitionOverlayPro
         <div className="relative mt-6 h-px overflow-hidden bg-current/20">
           <span className="absolute inset-y-0 left-0 w-1/2 bg-current/80 motion-safe:animate-[hero-scan_2.2s_ease-in-out_infinite]" />
         </div>
+        {!isRoundStart && <LongWaitExit key={transition.key} />}
       </div>
+    </div>
+  );
+}
+
+/** Breaks last a few seconds. If one does not end, the player may leave. */
+function LongWaitExit() {
+  const [isVisible, setIsVisible] = useState(false);
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setIsVisible(true), LONG_WAIT_MS);
+    return () => window.clearTimeout(timeout);
+  }, []);
+
+  if (!isVisible) {
+    return null;
+  }
+
+  return (
+    <div className="status-enter pointer-events-auto relative mt-5 space-y-3">
+      <p className="text-sm font-medium">
+        The next round is taking longer than usual.
+      </p>
+      <Link className={buttonVariants({ variant: "outline" })} href="/play">
+        Leave this room
+      </Link>
     </div>
   );
 }

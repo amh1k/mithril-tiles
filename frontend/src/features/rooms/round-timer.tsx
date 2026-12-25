@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 import type { RoomSnapshot } from "@/features/rooms/room-state";
 
-export function useRoundTimer(roomSnapshot: RoomSnapshot): {
+function useRoundTimer(roomSnapshot: RoomSnapshot): {
   label: string;
   remainingSeconds: number;
 } | null {
@@ -82,11 +82,25 @@ function formatRemainingTime(totalSeconds: number): string {
   return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
 
+/** Announced to screen readers when reached, instead of every second. */
+function timeAnnouncement(remainingSeconds: number): string {
+  if (remainingSeconds === 0) {
+    return "Time is up.";
+  }
+
+  const milestone = [5, 10, 30].find((seconds) => remainingSeconds <= seconds);
+  return milestone === undefined
+    ? ""
+    : `Less than ${milestone} seconds left.`;
+}
+
 type RoundTimerProps = {
-  timer: ReturnType<typeof useRoundTimer>;
+  roomSnapshot: RoomSnapshot;
 };
 
-export function RoundTimer({ timer }: RoundTimerProps) {
+export function RoundTimer({ roomSnapshot }: RoundTimerProps) {
+  const timer = useRoundTimer(roomSnapshot);
+
   if (timer === null) {
     return null;
   }
@@ -101,8 +115,10 @@ export function RoundTimer({ timer }: RoundTimerProps) {
             : "border-[#bba88d]/60 bg-[#2b1e12]/90 shadow-[#2b1e12]/20"
       }`}
       aria-label="Round timer"
-      aria-live={timer.remainingSeconds <= 15 ? "polite" : undefined}
     >
+      <p aria-live="polite" className="sr-only">
+        {timeAnnouncement(timer.remainingSeconds)}
+      </p>
       <div>
         <p className={`text-xs font-semibold uppercase tracking-[0.28em] ${
           timer.remainingSeconds <= 5 ? "text-[#f0c39b]" : "text-[#bba88d]"
