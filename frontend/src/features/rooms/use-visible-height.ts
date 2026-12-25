@@ -35,6 +35,7 @@ export function fitRoom({
 /**
  * Keeps the room inside the part of the window that a keyboard leaves free.
  * iOS shrinks only the visual viewport, which media queries do not see.
+ * Only touch devices have such a keyboard.
  */
 export function useVisibleHeight(roomRef: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
@@ -49,7 +50,9 @@ export function useVisibleHeight(roomRef: RefObject<HTMLElement | null>) {
     let hadKeyboard = false;
 
     const fit = () => {
+      // With a mouse, a lower window is only a resized window.
       const isTyping =
+        window.matchMedia?.("(pointer: coarse)").matches === true &&
         room.contains(document.activeElement) &&
         document.activeElement?.matches(TEXT_FIELD) === true;
       if (!isTyping || window.innerWidth !== width) {

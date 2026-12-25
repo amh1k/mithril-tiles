@@ -40,6 +40,12 @@ describe("useVisibleHeight", () => {
     scale: number;
   };
 
+  function stubPointer(pointer: "coarse" | "fine") {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === `(pointer: ${pointer})`,
+    }));
+  }
+
   function resize(change: Partial<typeof viewport>) {
     act(() => {
       Object.assign(viewport, change);
@@ -55,6 +61,7 @@ describe("useVisibleHeight", () => {
     });
     vi.stubGlobal("visualViewport", viewport);
     vi.stubGlobal("innerHeight", 844);
+    stubPointer("coarse");
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -82,6 +89,18 @@ describe("useVisibleHeight", () => {
     act(() => screen.getByLabelText("Guess").focus());
 
     expect(screen.getByRole("main")).not.toHaveAttribute("data-keyboard");
+  });
+
+  it("keeps the scores when a desktop window gets lower while typing", () => {
+    stubPointer("fine");
+    render(<Room />);
+
+    act(() => screen.getByLabelText("Guess").focus());
+    resize({ height: 600 });
+
+    const room = screen.getByRole("main");
+    expect(room).not.toHaveAttribute("data-keyboard");
+    expect(room.style.getPropertyValue("--vv")).toBe("600px");
   });
 
   it("does not take a radio button for a text field", () => {
