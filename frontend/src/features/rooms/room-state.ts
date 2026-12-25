@@ -72,7 +72,9 @@ export function realtimeSnapshotToRoomSnapshot(
         : phase === "round_cooldown"
           ? "Round break"
           : phase === "ended"
-            ? "Game over"
+            ? snapshot.game_state === "abandoned"
+              ? "Game abandoned"
+              : "Game over"
             : "Lobby",
     phase,
     players: snapshot.players.map((player) => ({
@@ -99,7 +101,8 @@ function roomPhaseFromRealtimeSnapshot(
   if (
     snapshot.game_state === "ending" ||
     snapshot.game_state === "completed" ||
-    snapshot.game_state === "end_failed"
+    snapshot.game_state === "end_failed" ||
+    snapshot.game_state === "abandoned"
   ) {
     return "ended";
   }

@@ -110,4 +110,27 @@ describe("realtimeSnapshotToRoomSnapshot", () => {
       serverTime: "2026-07-09T10:00:05Z",
     });
   });
+
+  it("treats an abandoned game as over", () => {
+    const result = realtimeSnapshotToRoomSnapshot(
+      {
+        version: 1,
+        room_code: "ROOM01",
+        game_state: "abandoned",
+        round_state: "idle",
+        host_id: "550e8400-e29b-41d4-a716-446655440000",
+        players: [],
+        game: null,
+        canvas: { revision: 0 },
+        server_time: "2026-07-09T10:00:05Z",
+      },
+      "550e8400-e29b-41d4-a716-446655440000",
+    );
+
+    expect(result).toMatchObject({
+      canStartGame: false,
+      modeLabel: "Game abandoned",
+      phase: "ended",
+    });
+  });
 });
