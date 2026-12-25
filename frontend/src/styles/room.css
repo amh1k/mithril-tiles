@@ -1621,7 +1621,7 @@
   position: relative;
   width: clamp(190px,18vw,250px);
   height: 68%;
-  min-height: 300px;
+  min-height: 325px; /* shield, name, "You", points and place above the notch */
   --d: 620ms;
   filter: drop-shadow(0 14px 16px rgba(35,20,5,.5));
 }
@@ -2400,7 +2400,7 @@
     width: auto;
     flex: 1 1 0;
     min-width: 0;
-    min-height: 236px;
+    min-height: 292px;
   }
 
   .rm-banner[data-rank="1"] {
