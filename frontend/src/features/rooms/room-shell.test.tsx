@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -467,7 +467,11 @@ describe("RoomShell", () => {
     });
 
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
-    expect(screen.getByText("Aragorn takes the crown.")).toBeInTheDocument();
+    // The name in the room wins over the name saved with the scores.
+    expect(screen.getByText("Player One takes the crown.")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("dialog")).getByText("You"),
+    ).toBeInTheDocument();
     expect(screen.getByText("Legolas")).toBeInTheDocument();
     expect(screen.getByText("120")).toBeInTheDocument();
     expect(screen.getByText("Winner")).toBeInTheDocument();

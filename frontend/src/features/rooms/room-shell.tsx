@@ -243,10 +243,12 @@ function Room({ principal, roomCode }: RoomShellProps) {
       </section>
 
       <GameEndOverlay
+        currentPlayerId={principal.id}
         finalScores={finalScores}
         finalScoresStatus={finalScoresStatus}
         onRetry={retryFinalScores}
         outcome={outcome}
+        players={roomSnapshot.players}
       />
     </main>
   );

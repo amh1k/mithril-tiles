@@ -9,22 +9,26 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import type { ResolvedGameFinalScore } from "@/features/rooms/final-scores";
 import { FinalScoresBoard } from "@/features/rooms/final-scores-board";
 import { ModalDialog } from "@/features/rooms/modal-dialog";
-import type { GameOutcome } from "@/features/rooms/room-state";
+import type { GameOutcome, RoomPlayer } from "@/features/rooms/room-state";
 import type { FinalScoresStatus } from "@/features/rooms/use-final-scores";
 
 type GameEndOverlayProps = {
+  currentPlayerId: string;
   finalScores: ResolvedGameFinalScore[];
   finalScoresStatus: FinalScoresStatus;
   onRetry: () => void;
   outcome: GameOutcome | null;
+  players: RoomPlayer[];
 };
 
 /** One dialog from the end of the game on, so that focus stays inside it. */
 export function GameEndOverlay({
+  currentPlayerId,
   finalScores,
   finalScoresStatus,
   onRetry,
   outcome,
+  players,
 }: GameEndOverlayProps) {
   if (outcome === null) {
     return null;
@@ -36,7 +40,12 @@ export function GameEndOverlay({
         backdropClassName="bg-[#160f09]/90"
         className="relative flex max-h-[calc(100vh-3rem)] max-w-3xl flex-col overflow-hidden border-[#8a6538] bg-[#efe2c2] p-0 text-left text-[#2b1b0d]"
       >
-        <FinalScoresBoard finalScores={finalScores} onRetry={onRetry} />
+        <FinalScoresBoard
+          currentPlayerId={currentPlayerId}
+          finalScores={finalScores}
+          onRetry={onRetry}
+          players={players}
+        />
       </ModalDialog>
     );
   }

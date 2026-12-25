@@ -6,6 +6,8 @@ import Link from "next/link";
 
 import { Button, buttonVariants } from "@/components/ui/button";
 import type { ResolvedGameFinalScore } from "@/features/rooms/final-scores";
+import type { RoomPlayer } from "@/features/rooms/room-state";
+import { cn } from "@/lib/utils";
 
 const PLAYER_TYPE_LABELS = {
   bot: "Bot",
@@ -14,19 +16,44 @@ const PLAYER_TYPE_LABELS = {
 };
 
 type FinalScoresBoardProps = {
+  currentPlayerId: string;
   finalScores: ResolvedGameFinalScore[];
   onRetry: () => void;
+  /** The players of the last snapshot, whose names are unique in the room. */
+  players: RoomPlayer[];
+};
+
+type NamedScore = ResolvedGameFinalScore & {
+  isCurrentPlayer: boolean;
+  name: string;
 };
 
 /** The content of the dialog that ends a completed game. */
 export function FinalScoresBoard({
+  currentPlayerId,
   finalScores,
   onRetry,
+  players,
 }: FinalScoresBoardProps) {
-  const sortedScores = [...finalScores].sort(
-    (left, right) => left.final_rank - right.final_rank,
-  );
-  const winner = sortedScores.find((score) => score.is_winner);
+  const sortedScores = finalScores
+    .map(
+      (score): NamedScore => ({
+        ...score,
+        isCurrentPlayer: score.principal?.id === currentPlayerId,
+        name:
+          players.find((player) => player.id === score.principal?.id)
+            ?.displayName ?? savedName(score),
+      }),
+    )
+    .sort(
+      (left, right) =>
+        left.final_rank - right.final_rank ||
+        left.name.localeCompare(right.name) ||
+        left.participant_id.localeCompare(right.participant_id),
+    );
+  const winnerNames = sortedScores
+    .filter((score) => score.is_winner)
+    .map((score) => score.name);
   const podiumScores = sortedScores.slice(0, 3);
   const remainingScores = sortedScores.slice(3);
 
@@ -34,7 +61,10 @@ export function FinalScoresBoard({
     <>
       <Link
         aria-label="Leave completed room"
-        className={`${buttonVariants({ variant: "secondary", size: "icon" })} absolute right-3 top-3 z-10 rounded-full`}
+        className={cn(
+          buttonVariants({ size: "icon", variant: "secondary" }),
+          "absolute right-3 top-3 z-10 rounded-full bg-[#563819] text-[#fff4d6] hover:bg-[#6d4a24]",
+        )}
         href="/play"
       >
         <X className="size-4" aria-hidden="true" />
@@ -50,9 +80,7 @@ export function FinalScoresBoard({
         <p className="relative mt-2 text-sm text-[#5b4329]">
           {sortedScores.length === 0
             ? "This game has ended."
-            : winner === undefined
-              ? "Final rankings are ready."
-              : `${finalScoreDisplayName(winner)} takes the crown.`}
+            : winnersHeading(winnerNames)}
         </p>
       </div>
 
@@ -101,7 +129,7 @@ export function FinalScoresBoard({
   );
 }
 
-function ScorePodiumCard({ score }: { score: ResolvedGameFinalScore }) {
+function ScorePodiumCard({ score }: { score: NamedScore }) {
   const revealDelay = Math.max(0, 3 - score.final_rank) * 160 + 120;
 
   return (
@@ -117,13 +145,9 @@ function ScorePodiumCard({ score }: { score: ResolvedGameFinalScore }) {
         #{score.final_rank}
       </div>
       <p className="mt-3 truncate font-semibold text-[#241609]">
-        {finalScoreDisplayName(score)}
+        {score.name}
       </p>
-      {score.is_winner && (
-        <span className="mt-1 inline-block rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
-          Winner
-        </span>
-      )}
+      <ScoreMarks score={score} />
       <p className="mt-3 text-2xl font-bold tabular-nums text-[#241609]">
         {score.final_score}
       </p>
@@ -137,7 +161,7 @@ function ScoreRow({
   score,
 }: {
   index: number;
-  score: ResolvedGameFinalScore;
+  score: NamedScore;
 }) {
   return (
     <div
@@ -149,7 +173,7 @@ function ScoreRow({
       </span>
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-semibold text-[#241609]">
-          {finalScoreDisplayName(score)}
+          {score.name}
         </p>
         <p className="text-xs text-[#644a2d]">
           {score.principal === null
@@ -157,18 +181,52 @@ function ScoreRow({
             : PLAYER_TYPE_LABELS[score.principal.type]}
         </p>
       </div>
+      <ScoreMarks score={score} />
       <p className="font-bold tabular-nums">{score.final_score} pts</p>
     </div>
   );
 }
 
-function finalScoreDisplayName(score: ResolvedGameFinalScore): string {
+/** The page is always in dark mode, but this dialog is light: fixed colors. */
+function ScoreMarks({ score }: { score: NamedScore }) {
+  if (!score.is_winner && !score.isCurrentPlayer) {
+    return null;
+  }
+
   return (
-    score.principal?.display_name ??
-    `Participant ${shortParticipantId(score.participant_id)}`
+    <div className="mt-1 flex shrink-0 flex-wrap justify-center gap-1 text-xs font-semibold">
+      {score.is_winner && (
+        <span className="rounded-full bg-[#563819] px-2 py-0.5 text-[#fff4d6]">
+          Winner
+        </span>
+      )}
+      {score.isCurrentPlayer && (
+        <span className="rounded-full bg-[#fff4d6] px-2 py-0.5 text-[#563819]">
+          You
+        </span>
+      )}
+    </div>
   );
 }
 
-function shortParticipantId(participantId: string): string {
-  return participantId.slice(0, 8);
+function winnersHeading(names: string[]): string {
+  switch (names.length) {
+    case 0:
+      return "Final rankings are ready.";
+    case 1:
+      return `${names[0]} takes the crown.`;
+    case 2:
+      return `${names[0]} and ${names[1]} share the crown.`;
+    case 3:
+      return `${names[0]}, ${names[1]} and ${names[2]} share the crown.`;
+    default:
+      return `${names[0]}, ${names[1]} and ${names.length - 2} others share the crown.`;
+  }
+}
+
+function savedName(score: ResolvedGameFinalScore): string {
+  return (
+    score.principal?.display_name ??
+    `Participant ${score.participant_id.slice(0, 8)}`
+  );
 }
