@@ -1,2 +1,31 @@
-.env
+# Secrets
+.env*
+!.env.example
+!.env.local.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs
+*.log
+
+# Go build and test output
+/api
+/make-admin
+/player-test
+/bin/
+*.exe
+*.test
+*.out
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Local scripts
 *.py
