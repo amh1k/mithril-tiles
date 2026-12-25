@@ -138,6 +138,19 @@ func TestGameLifecyclePersistence(t *testing.T) {
 		}
 	})
 
+	t.Run("only points are saved for a round", func(t *testing.T) {
+		game := fixture.startGame(t, "NOPOINTS")
+		endRound := fixture.endRoundRequest(game, 1)
+		endRound.Scores[0].Points = 0
+		if err := fixture.service.EndRound(ctx, endRound); err != nil {
+			t.Fatal(err)
+		}
+		const query = `SELECT count(*) FROM round_scores WHERE game_id = $1 AND (points_earned <> 0) = $2`
+		if with, without := fixture.count(t, query, game.ID, true), fixture.count(t, query, game.ID, false); with != 1 || without != 0 {
+			t.Fatalf("saved %d scores with and %d without points", with, without)
+		}
+	})
+
 	t.Run("a non-participant does not block the final scores", func(t *testing.T) {
 		game := fixture.startGame(t, "STRAY001")
 		result, err := fixture.service.EndGame(ctx, realtime.GameEndRequest{

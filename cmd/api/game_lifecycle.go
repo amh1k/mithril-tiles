@@ -342,6 +342,10 @@ func (s *gameLifecycleService) EndRound(
 
 	for i := range request.Scores {
 		score := &request.Scores[i]
+		if score.Points == 0 {
+			// Every row states a reason for points, and there were none.
+			continue
+		}
 		participantID, err := s.models.GameParticipants.GetIDForPrincipal(
 			ctx,
 			tx,

@@ -87,7 +87,7 @@ Each game can have only one `started` round at a time, and its round number is u
 
 Individual score awards for a round. Valid reasons are `correct_guess`, `drawer_bonus`, `time_bonus`, `participation_bonus`, and `penalty`. The schema derives `game_id` from the round using a trigger and validates that both the round and participant belong to that same game.
 
-The same score reason can be recorded once per participant per round.
+The same score reason can be recorded once per participant per round. Players without points in a round have no row. Older databases may still hold rows with 0 points.
 
 ### `game_final_scores`
 
