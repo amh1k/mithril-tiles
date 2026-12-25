@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -16,6 +17,15 @@ func (app *application) recoverPanic(next http.Handler) http.Handler {
 		defer func() {
 			pv := recover()
 			if pv != nil {
+				if pv == http.ErrAbortHandler {
+					panic(pv)
+				}
+				app.logger.Error(
+					"recovered from panic",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"stack", string(debug.Stack()),
+				)
 				w.Header().Set("Connection", "close")
 				app.serverErrorResponse(w, r, fmt.Errorf("%v", pv))
 			}
@@ -148,13 +158,13 @@ func (app *application) requireRegisteredUser(next http.HandlerFunc) http.Handle
 		next.ServeHTTP(w, r)
 	})
 }
-func(app *application)requireAdminUser(next http.HandlerFunc) http.HandlerFunc {
-	return http.HandlerFunc(func(w http.ResponseWriter, r * http.Request) {
+func (app *application) requireAdminUser(next http.HandlerFunc) http.HandlerFunc {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		principal := app.contextGetPrincipal(r)
 		if !principal.IsAdmin() {
 			app.adminRequiredResponse(w, r)
 			return
 		}
-		next.ServeHTTP(w,r)
+		next.ServeHTTP(w, r)
 	})
 }

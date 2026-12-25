@@ -3,12 +3,9 @@ package main
 import "net/http"
 
 func (app *application) logError(r *http.Request, err error) {
-	var (
-		method = r.Method
-		uri    = r.URL.RequestURI()
-	)
-
-	app.logger.Error(err.Error(), "method", method, "uri", uri)
+	// Log the path only: query strings can carry credentials such as WebSocket
+	// tickets.
+	app.logger.Error(err.Error(), "method", r.Method, "path", r.URL.Path)
 }
 func (app *application) errorResponse(w http.ResponseWriter, r *http.Request, status int, message any) {
 	env := envelope{"error": message}
