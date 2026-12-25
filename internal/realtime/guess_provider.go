@@ -386,17 +386,11 @@ func attemptedGuesses(attempted map[string]struct{}) []string {
 
 func validProviderGuess(maskedWord, guess string, attempted map[string]struct{}) string {
 	guess = strings.ToLower(strings.TrimSpace(guess))
-	maskedWord = strings.ToLower(strings.TrimSpace(maskedWord))
-	if guess == "" || len(guess) != len(maskedWord) {
+	if guess == "" || !matchesMask(strings.TrimSpace(maskedWord), guess) {
 		return ""
 	}
 	if _, alreadyTried := attempted[guess]; alreadyTried {
 		return ""
-	}
-	for i := range guess {
-		if maskedWord[i] != '_' && maskedWord[i] != guess[i] {
-			return ""
-		}
 	}
 	return guess
 }
