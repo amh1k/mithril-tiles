@@ -42,10 +42,7 @@ type config struct {
 	realtime struct {
 		messageHistoryCapacity int
 		maxRooms               int
-		geminiAPIKey           string
-		grokAPIKey             string
-		groqAPIKey             string
-		groqModel              string
+		bots                   botProviderConfig
 	}
 }
 type application struct {
@@ -98,10 +95,10 @@ func main() {
 		"Trusted CORS origins (comma separated)",
 	)
 	flag.Parse()
-	cfg.realtime.geminiAPIKey = strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
-	cfg.realtime.grokAPIKey = strings.TrimSpace(os.Getenv("GROK_API_KEY"))
-	cfg.realtime.groqAPIKey = strings.TrimSpace(os.Getenv("GROQ_API_KEY"))
-	cfg.realtime.groqModel = strings.TrimSpace(os.Getenv("GROQ_MODEL"))
+	cfg.realtime.bots, err = loadBotProviderConfig(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
 	cfg.cors.trustedOrigins, err = parseTrustedOrigins(corsTrustedOrigins)
 	if err != nil {
 		log.Fatal(err)
@@ -137,28 +134,20 @@ func main() {
 		cfg.realtime.messageHistoryCapacity,
 	)
 	roomManager.SetRoomLimits(cfg.realtime.maxRooms, realtime.DefaultMaxRoomsPerPerson)
-	if cfg.realtime.groqAPIKey != "" {
-		roomManager.SetGuessProvider(realtime.GroqGuessProvider{
-			APIKey: cfg.realtime.groqAPIKey,
-			Model:  cfg.realtime.groqModel,
-		})
-		roomManager.SetDrawingProvider(realtime.GroqDrawingProvider{
-			APIKey: cfg.realtime.groqAPIKey,
-			Model:  cfg.realtime.groqModel,
-		})
-		logger.Info("Groq bot providers enabled")
-	} else if cfg.realtime.grokAPIKey != "" {
-		roomManager.SetGuessProvider(realtime.GrokGuessProvider{APIKey: cfg.realtime.grokAPIKey})
-		roomManager.SetDrawingProvider(realtime.GrokDrawingProvider{APIKey: cfg.realtime.grokAPIKey})
-		logger.Info("Grok bot providers enabled")
-	} else if cfg.realtime.geminiAPIKey != "" {
-		roomManager.SetGuessProvider(realtime.GeminiGuessProvider{
-			APIKey: cfg.realtime.geminiAPIKey,
-		})
-		roomManager.SetDrawingProvider(realtime.GeminiDrawingProvider{
-			APIKey: cfg.realtime.geminiAPIKey,
-		})
-		logger.Info("Gemini bot providers enabled")
+	providerName, guessProvider, drawingProvider, err := cfg.realtime.bots.choose()
+	if err != nil {
+		logger.Error(err.Error())
+		os.Exit(1)
+	}
+	if providerName != "" {
+		roomManager.SetGuessProvider(guessProvider)
+		roomManager.SetDrawingProvider(drawingProvider)
+		logger.Info(
+			"AI provider for bots enabled",
+			"provider", providerName,
+			"max_concurrent_calls", cfg.realtime.bots.maxConcurrentCalls,
+			"daily_call_limit", cfg.realtime.bots.dailyCallLimit,
+		)
 	}
 	app := &application{
 		config:         cfg,
