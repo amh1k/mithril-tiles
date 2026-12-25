@@ -28,27 +28,30 @@ import { useBotControls } from "@/features/rooms/use-bot-controls";
 import { useFinalScores } from "@/features/rooms/use-final-scores";
 import { useStartGame } from "@/features/rooms/use-start-game";
 import { useWordPacks } from "@/features/rooms/use-word-packs";
-import {
-  WordPackSelectionPanel,
-} from "@/features/rooms/word-pack-selection-panel";
-import { useRoomStore } from "@/stores/room-store";
+import { WordPackSelectionPanel } from "@/features/rooms/word-pack-selection-panel";
 
 type RoomShellProps = {
   principal: Principal;
   roomCode: RoomCode;
 };
 
-export function RoomShell({ principal, roomCode }: RoomShellProps) {
+/** The key gives every room its own state when the player changes rooms. */
+export function RoomShell(props: RoomShellProps) {
+  return <Room key={props.roomCode} {...props} />;
+}
+
+function Room({ principal, roomCode }: RoomShellProps) {
   const socket = useRoomSocket({ roomCode });
   const [showConnectionSuccess, setShowConnectionSuccess] = useState(false);
   const hasConnectedRef = useRef(false);
-  const placeholderRoomSnapshot = useMemo(
-    () => createPlaceholderRoomSnapshot(principal),
-    [principal],
+  // Derived from the socket alone, so nothing of another room can be shown.
+  const roomSnapshot = useMemo(
+    () =>
+      socket.roomSnapshot === null
+        ? createPlaceholderRoomSnapshot(principal)
+        : realtimeSnapshotToRoomSnapshot(socket.roomSnapshot, principal.id),
+    [principal, socket.roomSnapshot],
   );
-  const storedRoomSnapshot = useRoomStore((state) => state.snapshot);
-  const roomSnapshot = storedRoomSnapshot ?? placeholderRoomSnapshot;
-  const setRoomSnapshot = useRoomStore((state) => state.setSnapshot);
   const socketStatusLabel = formatSocketStatus(socket.status);
   const roundTimer = useRoundTimer(roomSnapshot);
   const roundTransition = useRoundTransition(roomSnapshot);
@@ -59,22 +62,6 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
   const isCurrentPlayerHost = roomSnapshot.players.some(
     (player) => player.id === principal.id && player.isHost,
   );
-
-  useEffect(() => {
-    if (storedRoomSnapshot === null) {
-      setRoomSnapshot(placeholderRoomSnapshot);
-    }
-  }, [placeholderRoomSnapshot, setRoomSnapshot, storedRoomSnapshot]);
-
-  useEffect(() => {
-    if (socket.roomSnapshot === null) {
-      return;
-    }
-
-    setRoomSnapshot(
-      realtimeSnapshotToRoomSnapshot(socket.roomSnapshot, principal.id),
-    );
-  }, [principal.id, setRoomSnapshot, socket.roomSnapshot]);
 
   const botControls = useBotControls({
     enabled: isCurrentPlayerHost && roomSnapshot.phase === "lobby",

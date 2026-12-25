@@ -12,7 +12,6 @@ import type { Principal } from "@/features/auth/schemas";
 import type { RealtimeRoomSnapshot } from "@/features/realtime/protocol";
 import type { RoomSocketStatus } from "@/features/realtime/use-room-socket";
 import type { RoomCode } from "@/features/rooms/room-code";
-import { useRoomStore } from "@/stores/room-store";
 import { renderWithQueryClient } from "@/test/render-with-query-client";
 import { RoomShell } from "./room-shell";
 
@@ -92,26 +91,11 @@ function renderRoomShell({
   startGameResponse?: unknown;
   status?: RoomSocketStatus;
 } = {}) {
-  if (finalScoresResponse !== undefined) {
-    fetchMock.mockResolvedValueOnce(finalScoresResponse);
-  }
-  const storedSnapshot = useRoomStore.getState().snapshot;
-  const shouldLoadBotProfiles =
-    storedSnapshot === null ||
-    (storedSnapshot.phase === "lobby" &&
-      storedSnapshot.players.some(
-        (player) => player.id === principal.id && player.isHost,
-      ));
-  if (shouldLoadBotProfiles) {
-    mockBotProfilesResponse();
-  }
-  mockWordPacksResponse();
-  for (const principalResponse of participantPrincipalResponses) {
-    fetchMock.mockResolvedValueOnce(principalResponse);
-  }
-  if (startGameResponse !== undefined) {
-    fetchMock.mockResolvedValueOnce(startGameResponse);
-  }
+  routeFetch({
+    finalScoresResponse,
+    participantPrincipalResponses,
+    startGameResponse,
+  });
 
   useRoomSocketMock.mockReturnValue({
     canReconnect,
@@ -134,11 +118,12 @@ function renderRoomShell({
     <div data-testid="drawing-canvas" />
   ));
 
-  renderWithQueryClient(
+  const view = renderWithQueryClient(
     <RoomShell principal={principal} roomCode={"ROOM01" as RoomCode} />,
   );
 
   return {
+    rerender: view.rerender,
     sendChatMessage,
     sendDrawStroke,
   };
@@ -147,7 +132,6 @@ function renderRoomShell({
 describe("RoomShell", () => {
   afterEach(() => {
     vi.clearAllMocks();
-    useRoomStore.getState().resetRoom();
   });
 
   it("renders room context and received chat messages", async () => {
@@ -421,28 +405,6 @@ describe("RoomShell", () => {
   });
 
   it("shows ranked final scores and provides an exit route", async () => {
-    const user = userEvent.setup();
-    useRoomStore.getState().setSnapshot({
-      canStartGame: false,
-      drawerName: null,
-      gameId: "550e8400-e29b-41d4-a716-446655440010",
-      modeLabel: "Drawing",
-      phase: "ended",
-      players: [
-        {
-          displayName: principal.display_name,
-          id: principal.id,
-          isDrawer: false,
-          isHost: true,
-          principalType: "guest",
-          score: 120,
-        },
-      ],
-      roundEndsAt: null,
-      roundLabel: "Complete",
-      roundStartedAt: null,
-      serverTime: null,
-    });
     renderRoomShell({
       finalScoresResponse: {
         json: async () => ({
@@ -470,6 +432,12 @@ describe("RoomShell", () => {
         ok: true,
       },
       gameEndedAt: Date.now(),
+      roomSnapshot: {
+        ...activeRoundSnapshot({ drawerId: playerTwoId }),
+        game_state: "completed",
+        host_id: playerTwoId,
+        round_state: "idle",
+      },
       participantPrincipalResponses: [
         {
           json: async () => ({
@@ -493,8 +461,6 @@ describe("RoomShell", () => {
         },
       ],
     });
-
-    await lockDefaultWordPack(user);
 
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
     expect(screen.getByText("Aragorn takes the crown.")).toBeInTheDocument();
@@ -526,37 +492,9 @@ describe("RoomShell", () => {
   });
 
   it("sends non-host players directly to the lobby", async () => {
-    useRoomStore.getState().setSnapshot({
-      canStartGame: false,
-      drawerName: null,
-      gameId: null,
-      modeLabel: "Free draw",
-      phase: "lobby",
-      players: [
-        {
-          displayName: "Player One",
-          id: principal.id,
-          isDrawer: false,
-          isHost: false,
-          principalType: "guest",
-          score: 0,
-        },
-        {
-          displayName: "Player Two",
-          id: "550e8400-e29b-41d4-a716-446655440002",
-          isDrawer: false,
-          isHost: true,
-          principalType: "guest",
-          score: 0,
-        },
-      ],
-      roundEndsAt: null,
-      roundLabel: "Lobby",
-      roundStartedAt: null,
-      serverTime: null,
+    renderRoomShell({
+      roomSnapshot: lobbySnapshot({ hostId: playerTwoId }),
     });
-
-    renderRoomShell();
 
     expect(await screen.findByText("Game lobby")).toBeInTheDocument();
     expect(
@@ -601,12 +539,32 @@ describe("RoomShell", () => {
     });
 
     await lockDefaultWordPack(user);
-    const snapshotBeforeStart = useRoomStore.getState().snapshot;
     await user.click(screen.getByRole("button", { name: "Start game" }));
     await screen.findByText("Game start request accepted.");
 
-    expect(useRoomStore.getState().snapshot).toBe(snapshotBeforeStart);
     expect(screen.getByText("Game lobby")).toBeInTheDocument();
+  });
+
+  it("starts afresh when the player moves to another room", async () => {
+    const user = userEvent.setup();
+    const { rerender } = renderRoomShell({
+      roomSnapshot: lobbySnapshot({ hostId: principal.id }),
+    });
+    await lockDefaultWordPack(user);
+    expect(screen.getByText("Player Two")).toBeInTheDocument();
+
+    useRoomSocketMock.mockReturnValue({
+      ...useRoomSocketMock.mock.results.at(-1)?.value,
+      roomSnapshot: null,
+    });
+    rerender(
+      <RoomShell principal={principal} roomCode={"ROOM02" as RoomCode} />,
+    );
+
+    expect(screen.queryByText("Player Two")).not.toBeInTheDocument();
+    expect(
+      await screen.findByText("Pick the theme for this room"),
+    ).toBeInTheDocument();
   });
 
   it("lets the host select a different word pack before starting", async () => {
@@ -732,40 +690,58 @@ async function lockDefaultWordPack(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "Lock word pack" }));
 }
 
-function mockWordPacksResponse() {
-  fetchMock.mockResolvedValueOnce({
-    json: async () => ({
-      word_packs: [
-        {
-          created_at: "2026-07-07T00:00:00Z",
-          description: "Fantasy words",
-          id: "550e8400-e29b-41d4-a716-446655440001",
-          is_active: true,
-          name: "Fantasy Pack",
-          slug: "fantasy-pack",
-          updated_at: "2026-07-07T00:00:00Z",
-        },
-        {
-          created_at: "2026-07-07T00:00:00Z",
-          description: "Animal words",
-          id: "550e8400-e29b-41d4-a716-446655440002",
-          is_active: true,
-          name: "Animals Pack",
-          slug: "animals-pack",
-          updated_at: "2026-07-07T00:00:00Z",
-        },
-      ],
-    }),
-    ok: true,
+/** Answers each request by its address, whatever order they arrive in. */
+function routeFetch({
+  finalScoresResponse,
+  participantPrincipalResponses,
+  startGameResponse,
+}: {
+  finalScoresResponse?: unknown;
+  participantPrincipalResponses: unknown[];
+  startGameResponse?: unknown;
+}) {
+  const principalResponses = [...participantPrincipalResponses];
+
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url === "/api/bot-profiles") {
+      return { json: async () => ({ bot_profiles: [] }), ok: true };
+    }
+    if (url === "/api/word-packs") {
+      return { json: async () => ({ word_packs: wordPacks }), ok: true };
+    }
+    if (url.endsWith("/principal")) {
+      return principalResponses.shift();
+    }
+    if (url.endsWith("/final-scores")) {
+      return finalScoresResponse;
+    }
+    if (url.endsWith("/start")) {
+      return startGameResponse;
+    }
+    throw new Error(`Unexpected request: ${url}`);
   });
 }
 
-function mockBotProfilesResponse() {
-  fetchMock.mockResolvedValueOnce({
-    json: async () => ({ bot_profiles: [] }),
-    ok: true,
-  });
-}
+const wordPacks = [
+  {
+    created_at: "2026-07-07T00:00:00Z",
+    description: "Fantasy words",
+    id: "550e8400-e29b-41d4-a716-446655440001",
+    is_active: true,
+    name: "Fantasy Pack",
+    slug: "fantasy-pack",
+    updated_at: "2026-07-07T00:00:00Z",
+  },
+  {
+    created_at: "2026-07-07T00:00:00Z",
+    description: "Animal words",
+    id: "550e8400-e29b-41d4-a716-446655440002",
+    is_active: true,
+    name: "Animals Pack",
+    slug: "animals-pack",
+    updated_at: "2026-07-07T00:00:00Z",
+  },
+];
 
 const playerTwoId = "550e8400-e29b-41d4-a716-446655440003";
 
@@ -807,6 +783,16 @@ function activeRoundSnapshot({
     },
     canvas: { revision: 0 },
     server_time: "2026-07-07T00:00:05Z",
+  };
+}
+
+function lobbySnapshot({ hostId }: { hostId: string }): RealtimeRoomSnapshot {
+  return {
+    ...activeRoundSnapshot({ drawerId: playerTwoId }),
+    game: null,
+    game_state: "idle",
+    host_id: hostId,
+    round_state: "idle",
   };
 }
 
