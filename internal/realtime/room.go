@@ -159,7 +159,6 @@ type Room struct {
 	listPlayers    chan *Player
 	startGame      chan gameStartCommand
 	directMessage  chan DirectMessage
-	snapshot       chan struct{}
 	correctGuesses int
 	HostPlayer     *Player
 	currentWord    string
@@ -272,7 +271,6 @@ func buildRoom(
 		listPlayers:     make(chan *Player),
 		startGame:       make(chan gameStartCommand),
 		directMessage:   make(chan DirectMessage),
-		snapshot:        make(chan struct{}),
 		drawStroke:      make(chan DrawStroke, 256),
 		scores:          make(map[principalScoreKey]int),
 		globalScores:    make(map[principalScoreKey]PlayerFinalScore),
@@ -309,7 +307,6 @@ func NewRoomUnitTest(roomCode string) (*Room, error) {
 
 func (r *Room) Run() {
 	defer r.recoverPanic("run loop")
-	r.goSafe("inactive cleanup", r.cleanupInactiveplayers)
 	for {
 		select {
 		case request := <-r.join:
@@ -329,9 +326,6 @@ func (r *Room) Run() {
 
 		case dm := <-r.directMessage:
 			r.handleDirectMessage(dm)
-
-		case <-r.snapshot:
-			r.handleSnapshotRequest()
 
 		case stroke := <-r.drawStroke:
 			r.handleDrawStroke(stroke)

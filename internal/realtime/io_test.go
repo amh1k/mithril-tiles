@@ -22,7 +22,7 @@ func TestWriteMessagesStopsWhenContextIsCanceled(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- writeMessages(player, ctx, "test-player")
+		done <- writeMessages(player, ctx, "test-player", time.Second)
 	}()
 
 	cancel()

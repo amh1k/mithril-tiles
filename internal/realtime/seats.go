@@ -119,7 +119,9 @@ func (r *Room) handleLeave(player *Player) {
 	r.broadcastSnapshotLocked()
 	r.mu.Unlock()
 
-	player.cancelConnection()
+	if !player.quit.Load() { // otherwise the reader closes it with a reason
+		player.cancelConnection()
+	}
 	r.handleBroadcast(fmt.Sprintf("*** %s left the room ***\n", player.Principal.DisplayName()))
 	switch {
 	case everyoneLeft:
