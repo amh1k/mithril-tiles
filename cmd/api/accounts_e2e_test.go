@@ -1,0 +1,133 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"sync"
+	"testing"
+
+	"mithrilTiles.abdulmoiz.net/internal/data"
+)
+
+const testPassword = "correct horse battery staple"
+
+type accountResponse struct {
+	User  data.User  `json:"user"`
+	Token data.Token `json:"authentication_token"`
+	Error any        `json:"error"`
+}
+
+// call sends a request and requires the given status.
+func call(t *testing.T, serverURL, method, path, token string, body any, wantStatus int) accountResponse {
+	t.Helper()
+	response := userRequest(t, serverURL, method, path, token, body)
+	defer response.Body.Close()
+	var result accountResponse
+	if response.StatusCode != http.StatusNoContent {
+		if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if response.StatusCode != wantStatus {
+		t.Fatalf("%s %s: got %d, want %d (%v)", method, path, response.StatusCode, wantStatus, result.Error)
+	}
+	return result
+}
+
+func registration(handle, email string) map[string]string {
+	return map[string]string{
+		"display_name": "Test Player",
+		"handle":       handle,
+		"email":        email,
+		"password":     testPassword,
+	}
+}
+
+func credentials(email, password string) map[string]string {
+	return map[string]string{"email": email, "password": password}
+}
+
+func TestIdentityIgnoresCase(t *testing.T) {
+	_, server := NewTestApplicationE2E(t)
+	const register, login = "/v1/users/register", "/v1/users/login"
+
+	created := call(t, server.URL, http.MethodPost, register, "", registration("Alice", " Alice@Example.com "), http.StatusCreated)
+	if created.User.Email != "alice@example.com" {
+		t.Fatalf("stored email %q", created.User.Email)
+	}
+	call(t, server.URL, http.MethodPost, register, "", registration("other", "ALICE@example.com"), http.StatusUnprocessableEntity)
+	call(t, server.URL, http.MethodPost, register, "", registration("aLICE", "other@example.com"), http.StatusUnprocessableEntity)
+	for _, email := range []string{"alice@example.com", "ALICE@EXAMPLE.COM", " alice@example.com "} {
+		got := call(t, server.URL, http.MethodPost, login, "", credentials(email, testPassword), http.StatusCreated)
+		if got.User.ID != created.User.ID {
+			t.Fatalf("login as %q returned another account", email)
+		}
+	}
+}
+
+func TestIdentityWithLegacyDuplicates(t *testing.T) {
+	app, server := NewTestApplicationE2E(t)
+	// The state that migration 9 leaves when duplicates already exist.
+	execSQL(t, app, `DROP INDEX users_email_lower_key`)
+	execSQL(t, app, `DROP INDEX users_handle_lower_key`)
+	var password data.Password
+	if err := password.Set(testPassword); err != nil {
+		t.Fatal(err)
+	}
+	const insert = `
+		INSERT INTO users (display_name, handle, email, password, created_at)
+		VALUES ('Legacy', $1, $2, $3, now() - $4 * interval '1 day')`
+	execSQL(t, app, insert, "Bob", "Bob@example.com", password.Hash, 1)
+	execSQL(t, app, insert, "bob", "bob@example.com", password.Hash, 2)
+
+	for typed, want := range map[string]string{
+		"Bob@example.com": "Bob@example.com",
+		"bob@example.com": "bob@example.com",
+		"BOB@example.com": "bob@example.com", // no exact match: oldest account
+	} {
+		got := call(t, server.URL, http.MethodPost, "/v1/users/login", "", credentials(typed, testPassword), http.StatusCreated)
+		if got.User.Email != want {
+			t.Errorf("login as %q returned %q, want %q", typed, got.User.Email, want)
+		}
+	}
+
+	// Without unique indexes, simultaneous claims must still not both succeed.
+	var wg sync.WaitGroup
+	created := make(chan int, 4)
+	for _, handle := range []string{"carol", "CAROL", "Carol", "cArol"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			user := &data.User{DisplayName: "Carol", Handle: handle, Email: handle + "@example.com"}
+			user.Password.Hash = password.Hash
+			if app.models.Users.Insert(user) == nil {
+				created <- 1
+			}
+		}()
+	}
+	wg.Wait()
+	if len(created) != 1 {
+		t.Fatalf("%d accounts share one identity", len(created))
+	}
+}
+
+func TestSignUpIsAtomic(t *testing.T) {
+	app, server := NewTestApplicationE2E(t)
+	execSQL(t, app, `ALTER TABLE tokens ADD CONSTRAINT refuse_tokens CHECK (false)`)
+
+	call(t, server.URL, http.MethodPost, "/v1/users/register", "", registration("alice", "alice@example.com"), http.StatusInternalServerError)
+	call(t, server.URL, http.MethodPost, "/v1/guest-sessions", "", map[string]string{"display_name": "Guest"}, http.StatusInternalServerError)
+
+	var stored int
+	err := app.models.Users.DB.QueryRow(
+		context.Background(),
+		`SELECT (SELECT count(*) FROM users) + (SELECT count(*) FROM guest_sessions)`,
+	).Scan(&stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored != 0 {
+		t.Fatalf("%d identities were kept without a token", stored)
+	}
+}
