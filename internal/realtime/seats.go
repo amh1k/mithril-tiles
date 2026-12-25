@@ -92,10 +92,7 @@ func (r *Room) sendCatchUpLocked(player *Player) {
 	if r.RoundState != RoundStateStarted {
 		return
 	}
-	message, err := canvasStateMessage(r.currentRoundNo, r.strokes)
-	if err == nil {
-		player.send(message)
-	}
+	r.sendCanvasLocked(player)
 	if samePlayer(player, r.currentDrawer) {
 		r.sendDrawerWordLocked()
 	} else if r.lastHint != "" {

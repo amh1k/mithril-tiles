@@ -379,7 +379,6 @@ func (r *Room) handleAddBot(addBotCommand AddBotCommand) {
 	player := &Player{
 		Conn:       nil,
 		Principal:  principal,
-		Outgoing:   make(chan string, 10),
 		LastActive: time.Now(),
 		cancel:     func() {},
 		Type:       botPlayer,

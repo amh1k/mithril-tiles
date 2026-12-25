@@ -15,6 +15,10 @@ import (
 )
 
 func TestWriteMessagesStopsWhenContextIsCanceled(t *testing.T) {
+	room, err := NewRoomUnitTest("writer")
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	player := &Player{
 		Outgoing: make(chan string),
@@ -22,7 +26,7 @@ func TestWriteMessagesStopsWhenContextIsCanceled(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- writeMessages(player, ctx, "test-player", time.Second)
+		done <- writeMessages(ctx, player, room)
 	}()
 
 	cancel()

@@ -41,7 +41,7 @@ func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, c
 	player := &Player{
 		Conn:       conn,
 		Principal:  *principal,
-		Outgoing:   make(chan string, 10),
+		Outgoing:   make(chan string, outgoingQueueSize),
 		LastActive: time.Now(),
 		cancel:     cancel,
 		Type:       humanPlayer,
@@ -91,7 +91,7 @@ func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, c
 		return readMessages(player, room, username, groupCtx)
 	})
 	group.Go(func() error {
-		return writeMessages(player, groupCtx, username, room.settings.WriteTimeout)
+		return writeMessages(groupCtx, player, room)
 	})
 	group.Go(func() error {
 		return keepAlive(player, groupCtx, room.settings.PingInterval, room.settings.PingTimeout)
@@ -224,10 +224,10 @@ func readMessages(player *Player, room *Room, username string, ctx context.Conte
 	}
 }
 
-func writeMessages(player *Player, ctx context.Context, username string, timeout time.Duration) (err error) {
+func writeMessages(ctx context.Context, player *Player, room *Room) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("panic in writeMessages for %s: %v", username, recovered)
+			err = fmt.Errorf("panic in writeMessages for %s: %v", player.name(), recovered)
 		}
 	}()
 
@@ -235,12 +235,12 @@ func writeMessages(player *Player, ctx context.Context, username string, timeout
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case message, ok := <-player.Outgoing:
-			if !ok {
-				return nil
+		case message := <-player.Outgoing:
+			if err := player.write(ctx, message, room.settings.WriteTimeout); err != nil {
+				return fmt.Errorf("write message for %s: %w", player.name(), err)
 			}
-			if err := player.write(ctx, message, timeout); err != nil {
-				return fmt.Errorf("write message for %s: %w", username, err)
+			if player.needsCanvas.Load() && len(player.Outgoing) == 0 {
+				room.resyncCanvas(player)
 			}
 		}
 	}
@@ -266,17 +266,11 @@ func handleCommand(ctx context.Context, player *Player, room *Room, command stri
 			time.Since(player.LastActive).Round(time.Second))
 		player.Mu.Unlock()
 
-		select {
-		case player.Outgoing <- stats:
-		default:
-		}
+		player.send(stats)
 
 	case "/msg":
 		if len(parts) < 3 {
-			select {
-			case player.Outgoing <- "Usage: /msg <username> <message>\n":
-			default:
-			}
+			player.send("Usage: /msg <username> <message>\n")
 			return nil
 		}
 
@@ -285,37 +279,20 @@ func handleCommand(ctx context.Context, player *Player, room *Room, command stri
 
 		targetplayer, err := room.findPlayerByUsername(targetUsername)
 		if err != nil {
-			select {
-			case player.Outgoing <- fmt.Sprintf("User '%s' not found\n", targetUsername):
-			default:
-			}
+			player.send(fmt.Sprintf("User '%s' not found\n", targetUsername))
 			return nil
 		}
 
 		privateMsg := fmt.Sprintf("[From %s]: %s\n", player.Principal.DisplayName(), messageText)
-		select {
-		case targetplayer.Outgoing <- privateMsg:
-		default:
-			select {
-			case player.Outgoing <- fmt.Sprintf("%s's inbox is full\n", targetUsername):
-			default:
-			}
-			return nil
-		}
-
-		select {
-		case player.Outgoing <- fmt.Sprintf("Message sent to %s\n", targetUsername):
-		default:
+		if targetplayer.send(privateMsg) {
+			player.send(fmt.Sprintf("Message sent to %s\n", targetUsername))
 		}
 
 	case "/history":
 		count := 20
 		if len(parts) > 1 {
 			if _, err := fmt.Sscanf(parts[1], "%d", &count); err != nil {
-				select {
-				case player.Outgoing <- "Usage: /history [count]\n":
-				default:
-				}
+				player.send("Usage: /history [count]\n")
 				return nil
 			}
 		}
@@ -334,10 +311,7 @@ func handleCommand(ctx context.Context, player *Player, room *Room, command stri
 
 	case "/guess":
 		if len(parts) < 2 {
-			select {
-			case player.Outgoing <- "Usage: /guess <word>\n":
-			default:
-			}
+			player.send("Usage: /guess <word>\n")
 			return nil
 		}
 		room.mu.Lock()
@@ -350,16 +324,10 @@ func handleCommand(ctx context.Context, player *Player, room *Room, command stri
 			GameID:        gameID,
 			RoundNo:       roundNo,
 		}); err != nil {
-			select {
-			case player.Outgoing <- "Unable to submit guess":
-			default:
-			}
+			player.send("Unable to submit guess")
 		}
 	default:
-		select {
-		case player.Outgoing <- fmt.Sprintf("Unknown: %s\n", parts[0]):
-		default:
-		}
+		player.send(fmt.Sprintf("Unknown: %s\n", parts[0]))
 	}
 	return nil
 }
