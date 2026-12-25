@@ -11,23 +11,12 @@ import {
   Paintbrush,
   Palette,
   Play,
-  Send,
-  Trophy,
   Users,
-  X,
   type LucideIcon,
 } from "lucide-react";
-import Link from "next/link";
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type FormEvent,
-  type UIEvent,
-} from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -35,7 +24,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import type { Principal } from "@/features/auth/schemas";
 import {
   CANVAS_PARCHMENT_COLOR,
@@ -43,16 +31,13 @@ import {
 } from "@/features/drawing/drawing-canvas";
 import { useRoomSocket } from "@/features/realtime/use-room-socket";
 import { BotLobbyControls } from "@/features/rooms/bot-lobby-controls";
+import { ChatPanel } from "@/features/rooms/chat-panel";
 import {
   ConnectionNotice,
   RoomSynchronizingPanel,
   formatSocketStatus,
 } from "@/features/rooms/connection-notice";
-import {
-  fetchFinalScores,
-  fetchParticipantPrincipal,
-  type ResolvedGameFinalScore,
-} from "@/features/rooms/final-scores";
+import { FinalScoresOverlay } from "@/features/rooms/final-scores-overlay";
 import { PlayerCard } from "@/features/rooms/player-card";
 import type { RoomCode } from "@/features/rooms/room-code";
 import {
@@ -65,6 +50,7 @@ import {
   useRoundTransition,
 } from "@/features/rooms/round-transition";
 import { useBotControls } from "@/features/rooms/use-bot-controls";
+import { useFinalScores } from "@/features/rooms/use-final-scores";
 import { useStartGame } from "@/features/rooms/use-start-game";
 import { useWordPacks } from "@/features/rooms/use-word-packs";
 import {
@@ -118,20 +104,11 @@ const BRUSH_SIZES = [
 
 export function RoomShell({ principal, roomCode }: RoomShellProps) {
   const socket = useRoomSocket({ roomCode });
-  const [chatMessage, setChatMessage] = useState("");
   const [roomCodeCopied, setRoomCodeCopied] = useState(false);
   const [drawingColor, setDrawingColor] = useState(DRAWING_COLORS[0].value);
   const [brushSize, setBrushSize] = useState(BRUSH_SIZES[1].value);
-  const [finalScores, setFinalScores] = useState<ResolvedGameFinalScore[]>([]);
-  const [finalScoresStatus, setFinalScoresStatus] = useState<
-    "idle" | "loading" | "ready" | "failed"
-  >("idle");
   const [showConnectionSuccess, setShowConnectionSuccess] = useState(false);
-  const [unreadMessageCount, setUnreadMessageCount] = useState(0);
   const hasConnectedRef = useRef(false);
-  const chatMessageListRef = useRef<HTMLDivElement | null>(null);
-  const previousMessageCountRef = useRef(0);
-  const shouldAutoScrollChatRef = useRef(true);
   const isErasing = drawingColor === ERASER_COLOR;
   const placeholderRoomSnapshot = useMemo(
     () => createPlaceholderRoomSnapshot(principal),
@@ -207,98 +184,10 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
     };
   }, [socket.status]);
 
-  useEffect(() => {
-    const messageCount = socket.messages.length;
-    const previousMessageCount = previousMessageCountRef.current;
-    previousMessageCountRef.current = messageCount;
-
-    if (messageCount === 0 || messageCount === previousMessageCount) {
-      return;
-    }
-
-    const animationFrame = window.requestAnimationFrame(() => {
-      const messageList = chatMessageListRef.current;
-      if (messageList === null) {
-        return;
-      }
-
-      if (shouldAutoScrollChatRef.current || previousMessageCount === 0) {
-        if (typeof messageList.scrollTo === "function") {
-          messageList.scrollTo({ behavior: "smooth", top: messageList.scrollHeight });
-        } else {
-          messageList.scrollTop = messageList.scrollHeight;
-        }
-        setUnreadMessageCount(0);
-        return;
-      }
-
-      setUnreadMessageCount(messageCount - previousMessageCount);
-    });
-
-    return () => window.cancelAnimationFrame(animationFrame);
-  }, [socket.messages.length]);
-
-  useEffect(() => {
-    if (socket.gameEndedAt == null || roomSnapshot.gameId == null) {
-      return;
-    }
-
-    const abortController = new AbortController();
-
-    async function loadFinalScores() {
-      setFinalScoresStatus("loading");
-
-      try {
-        const response = await fetchFinalScores(
-          roomSnapshot.gameId!,
-          abortController.signal,
-        );
-
-        if (abortController.signal.aborted) {
-          return;
-        }
-
-        const resolvedScores = await Promise.all(
-          response.game_final_scores.map(async (score) => {
-            try {
-              const scorePrincipal = await fetchParticipantPrincipal(
-                score.game_id,
-                score.participant_id,
-                abortController.signal,
-              );
-              return {
-                ...score,
-                principal: scorePrincipal,
-              };
-            } catch {
-              return {
-                ...score,
-                principal: null,
-              };
-            }
-          }),
-        );
-
-        if (abortController.signal.aborted) {
-          return;
-        }
-
-        setFinalScores(resolvedScores);
-        setFinalScoresStatus("ready");
-      } catch {
-        if (!abortController.signal.aborted) {
-          setFinalScoresStatus("failed");
-        }
-      }
-    }
-
-    void loadFinalScores();
-
-    return () => {
-      abortController.abort();
-    };
-  }, [roomSnapshot.gameId, socket.gameEndedAt]);
-
+  const { finalScores, status: finalScoresStatus } = useFinalScores(
+    roomSnapshot.gameId ?? null,
+    socket.gameEndedAt,
+  );
   const {
     confirmWordPack,
     selectWordPack,
@@ -312,41 +201,6 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
     startGame,
     status: startGameStatus,
   } = useStartGame(roomCode, wordPack);
-
-  function handleSendChatMessage(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-
-    if (socket.sendChatMessage(chatMessage)) {
-      setChatMessage("");
-    }
-  }
-
-  function handleChatListScroll(event: UIEvent<HTMLDivElement>) {
-    const messageList = event.currentTarget;
-    const distanceFromBottom =
-      messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight;
-
-    shouldAutoScrollChatRef.current = distanceFromBottom < 36;
-
-    if (shouldAutoScrollChatRef.current) {
-      setUnreadMessageCount(0);
-    }
-  }
-
-  function scrollChatToLatestMessage() {
-    const messageList = chatMessageListRef.current;
-    if (messageList === null) {
-      return;
-    }
-
-    shouldAutoScrollChatRef.current = true;
-    if (typeof messageList.scrollTo === "function") {
-      messageList.scrollTo({ behavior: "smooth", top: messageList.scrollHeight });
-    } else {
-      messageList.scrollTop = messageList.scrollHeight;
-    }
-    setUnreadMessageCount(0);
-  }
 
   async function handleCopyRoomCode() {
     try {
@@ -709,93 +563,14 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
           </CardContent>
         </Card>
 
-        <Card className="order-3 min-h-0 max-h-[36rem] gap-0 overflow-hidden border-[#9b7449]/70 bg-[#24170f] py-0 text-[#f8ecd8] shadow-[0_18px_46px_rgba(24,14,8,0.4)] lg:max-h-none">
-          <CardHeader className="border-b border-[#9b7449]/45 bg-[#1b100a] py-4">
-            <CardTitle className="text-[#fff7e7]">Chat & guesses</CardTitle>
-            <CardDescription className="text-[#d8c7aa]">
-              {roomSnapshot.phase === "active_round"
-                ? "Share reactions or submit a guess."
-                : "Chat with everyone in the room."}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex min-h-0 flex-1 flex-col gap-3 py-4">
-            <div
-              ref={chatMessageListRef}
-              data-testid="chat-message-list"
-              className="flex min-h-[18rem] flex-1 flex-col gap-2 overflow-y-auto overscroll-contain rounded-xl border border-[#9b7449]/60 bg-[#352318] p-3 text-sm text-[#f6e8d0] shadow-[inset_0_2px_10px_rgba(16,8,4,0.35)] lg:min-h-0 dark:bg-[#352318] dark:text-[#f6e8d0]"
-              aria-live="polite"
-              onScroll={handleChatListScroll}
-            >
-              {socket.guessResults.map(({ id, result }) => (
-                <p
-                  key={`guess-result-${id}`}
-                  className="status-enter rounded-md border border-[#71845c]/45 bg-[#30402b] px-2 py-1.5 text-[#e8f0d5] dark:bg-[#30402b] dark:text-[#e8f0d5]"
-                >
-                  <span className="font-medium">{result.display_name}</span>{" "}
-                  guessed correctly (+{result.points_awarded} pts)
-                </p>
-              ))}
-              {socket.messages.length === 0 && socket.guessResults.length === 0 ? (
-                <p className="text-[#c5b292]">
-                  {roomSnapshot.phase === "active_round"
-                    ? "Guesses and room activity will appear here."
-                    : "No chat messages yet."}
-                </p>
-              ) : (
-                socket.messages.map((message) => (
-                  <p
-                    key={message.id}
-                    className="status-enter break-words whitespace-pre-wrap"
-                  >
-                    {message.text}
-                  </p>
-                ))
-              )}
-            </div>
-
-            {unreadMessageCount > 0 && (
-              <Button
-                className="status-enter self-center border-[#9b7449]/65 bg-[#3a281b] text-[#f6e8d0] hover:bg-[#4a3322] dark:border-[#9b7449]/65 dark:bg-[#3a281b] dark:text-[#f6e8d0] dark:hover:bg-[#4a3322]"
-                onClick={scrollChatToLatestMessage}
-                size="sm"
-                type="button"
-                variant="outline"
-              >
-                {unreadMessageCount} new {unreadMessageCount === 1 ? "message" : "messages"}
-              </Button>
-            )}
-
-            <form className="flex gap-2" onSubmit={handleSendChatMessage}>
-              <Input
-                aria-label="Chat message"
-                autoComplete="off"
-                className="border-[#9b7449]/65 bg-[#352318] text-[#f6e8d0] placeholder:text-[#b9a689] focus-visible:border-[#d3b878] focus-visible:ring-[#d3b878]/35 disabled:bg-[#2a1d15] disabled:text-[#9d8c73] dark:bg-[#352318] dark:text-[#f6e8d0] dark:disabled:bg-[#2a1d15]"
-                disabled={socket.status !== "connected"}
-                onChange={(event) => setChatMessage(event.target.value)}
-                placeholder={
-                  socket.status === "connected"
-                    ? roomSnapshot.phase === "active_round" &&
-                      !isCurrentPlayerDrawer
-                      ? "Type /guess followed by your answer"
-                      : "Send a message..."
-                    : "Waiting for connection..."
-                }
-                value={chatMessage}
-              />
-              <Button
-                className="border border-[#f1d59a]/55 bg-[#c89b52] text-[#21160e] hover:bg-[#e0b66f]"
-                disabled={
-                  socket.status !== "connected" || chatMessage.trim() === ""
-                }
-                size="icon"
-                type="submit"
-              >
-                <Send className="size-4" aria-hidden="true" />
-                <span className="sr-only">Send message</span>
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
+        <ChatPanel
+          guessResults={socket.guessResults}
+          isConnected={socket.status === "connected"}
+          isCurrentPlayerDrawer={isCurrentPlayerDrawer}
+          messages={socket.messages}
+          onSend={socket.sendChatMessage}
+          phase={roomSnapshot.phase}
+        />
       </section>
 
       <FinalScoresOverlay finalScores={finalScores} status={finalScoresStatus} />
@@ -882,223 +657,4 @@ function StartGameStatus({ errorMessage, status }: StartGameStatusProps) {
   }
 
   return null;
-}
-
-type FinalScoresStatusProps = {
-  finalScores: ResolvedGameFinalScore[];
-  status: "idle" | "loading" | "ready" | "failed";
-};
-
-function FinalScoresOverlay({
-  finalScores,
-  status,
-}: FinalScoresStatusProps) {
-  if (status === "idle") {
-    return null;
-  }
-
-  if (status === "loading") {
-    return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/85 px-4 backdrop-blur-sm animate-in fade-in duration-300">
-        <div
-          aria-labelledby="final-scores-loading-title"
-          aria-modal="true"
-          className="panel-enter w-full max-w-md rounded-3xl border bg-card p-6 text-center shadow-2xl"
-          role="dialog"
-        >
-          <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-primary/10 text-primary">
-            <Trophy className="size-7 animate-pulse" aria-hidden="true" />
-          </div>
-          <h2
-            className="mt-4 text-2xl font-semibold tracking-tight"
-            id="final-scores-loading-title"
-          >
-            Game over
-          </h2>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Loading final scores…
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (status === "failed") {
-    return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/85 px-4 backdrop-blur-sm animate-in fade-in duration-300">
-        <div
-          aria-labelledby="final-scores-error-title"
-          aria-modal="true"
-          className="panel-enter w-full max-w-md rounded-3xl border border-amber-500/30 bg-card p-6 text-center shadow-2xl"
-          role="dialog"
-        >
-          <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-300">
-            <Trophy className="size-7" aria-hidden="true" />
-          </div>
-          <h2
-            className="mt-4 text-2xl font-semibold tracking-tight"
-            id="final-scores-error-title"
-          >
-            Game over
-          </h2>
-          <p className="mt-2 text-sm text-amber-700 dark:text-amber-300">
-            Final scores could not be loaded yet. They may still be saving.
-          </p>
-          <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-center">
-            <Link className={buttonVariants()} href="/play">
-              Choose another room
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const sortedScores = [...finalScores].sort(
-    (left, right) => left.final_rank - right.final_rank,
-  );
-  const winner = sortedScores.find((score) => score.is_winner);
-  const podiumScores = sortedScores.slice(0, 3);
-  const remainingScores = sortedScores.slice(3);
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#160f09]/90 px-4 py-6 backdrop-blur-sm animate-in fade-in duration-300">
-      <div
-        aria-labelledby="final-scores-title"
-        aria-modal="true"
-        className="panel-enter relative flex max-h-[calc(100vh-3rem)] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-[#8a6538] bg-[#efe2c2] text-[#2b1b0d] shadow-2xl"
-        role="dialog"
-      >
-        <Link
-          aria-label="Leave completed room"
-          className={`${buttonVariants({ variant: "secondary", size: "icon" })} absolute right-3 top-3 z-10 rounded-full`}
-          href="/play"
-        >
-          <X className="size-4" aria-hidden="true" />
-        </Link>
-        <div className="relative overflow-hidden border-b border-[#9b7544] bg-[#dbc491] px-6 py-7 text-center">
-          <div className="absolute inset-x-8 top-0 h-24 rounded-full bg-[#a77a35]/25 blur-3xl" />
-          <div className="relative mx-auto flex size-16 items-center justify-center rounded-full bg-[#563819] text-[#fff4d6] shadow-lg">
-            <Trophy className="size-8 animate-pulse" aria-hidden="true" />
-          </div>
-          <h2
-            className="relative mt-4 text-3xl font-semibold tracking-tight"
-            id="final-scores-title"
-          >
-            Game over
-          </h2>
-          <p className="relative mt-2 text-sm text-[#5b4329]">
-            {winner === undefined
-              ? "Final rankings are ready."
-              : `${finalScoreDisplayName(winner)} takes the crown.`}
-          </p>
-        </div>
-
-        <div className="min-h-0 space-y-5 overflow-y-auto p-4 sm:p-6">
-          {sortedScores.length === 0 ? (
-            <div className="rounded-2xl border border-dashed p-8 text-center">
-              <p className="font-medium">Scores are still being prepared</p>
-              <p className="mt-1 text-sm text-[#644a2d]">
-                The game ended successfully, but no persisted scores were
-                returned yet.
-              </p>
-            </div>
-          ) : (
-            <>
-              <div className="grid gap-3 sm:grid-cols-3">
-                {podiumScores.map((score) => (
-                  <ScorePodiumCard key={score.id} score={score} />
-                ))}
-              </div>
-              {remainingScores.length > 0 && (
-                <div className="space-y-2">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-[#644a2d]">
-                    Final standings
-                  </p>
-                  {remainingScores.map((score, index) => (
-                    <ScoreRow key={score.id} score={score} index={index} />
-                  ))}
-                </div>
-              )}
-            </>
-          )}
-          <div className="flex flex-col-reverse gap-2 border-t pt-4 sm:flex-row sm:justify-end">
-            <Link className={buttonVariants()} href="/play">
-              Choose another room
-            </Link>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ScorePodiumCard({ score }: { score: ResolvedGameFinalScore }) {
-  const revealDelay = Math.max(0, 3 - score.final_rank) * 160 + 120;
-
-  return (
-    <div
-      className={`panel-enter rounded-2xl border p-4 text-center ${
-        score.is_winner
-          ? "border-[#9a6a22] bg-[#e0c482]"
-          : "border-[#a98758] bg-[#f7edda]"
-      }`}
-      style={{ animationDelay: `${revealDelay}ms` }}
-    >
-      <div className="mx-auto flex size-11 items-center justify-center rounded-full bg-[#5a3a1c] text-base font-bold text-[#fff2d0]">
-        #{score.final_rank}
-      </div>
-      <p className="mt-3 truncate font-semibold text-[#241609]">
-        {finalScoreDisplayName(score)}
-      </p>
-      {score.is_winner && (
-        <span className="mt-1 inline-block rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
-          Winner
-        </span>
-      )}
-      <p className="mt-3 text-2xl font-bold tabular-nums text-[#241609]">
-        {score.final_score}
-      </p>
-      <p className="text-xs text-[#644a2d]">points</p>
-    </div>
-  );
-}
-
-function ScoreRow({
-  index,
-  score,
-}: {
-  index: number;
-  score: ResolvedGameFinalScore;
-}) {
-  return (
-    <div
-      className="panel-enter flex items-center gap-3 rounded-xl border border-[#a98758] bg-[#f7edda] p-3 text-[#241609]"
-      style={{ animationDelay: `${560 + index * 70}ms` }}
-    >
-      <span className="w-8 text-center text-sm font-bold text-[#644a2d]">
-        #{score.final_rank}
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-semibold text-[#241609]">
-          {finalScoreDisplayName(score)}
-        </p>
-        <p className="text-xs text-[#644a2d]">
-          {score.principal?.type === "user" ? "Registered player" : "Guest"}
-        </p>
-      </div>
-      <p className="font-bold tabular-nums">{score.final_score} pts</p>
-    </div>
-  );
-}
-
-function finalScoreDisplayName(score: ResolvedGameFinalScore): string {
-  return (
-    score.principal?.display_name ??
-    `Participant ${shortParticipantId(score.participant_id)}`
-  );
-}
-
-function shortParticipantId(participantId: string): string {
-  return participantId.slice(0, 8);
 }
