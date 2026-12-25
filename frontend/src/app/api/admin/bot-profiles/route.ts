@@ -9,6 +9,7 @@ import {
   normalizeValidationError,
   type FrontendApiError,
 } from "@/lib/api/errors";
+import { readJsonBody } from "@/lib/api/json-body";
 import {
   hasJsonContentType,
   hasTrustedMutationOrigin,
@@ -62,16 +63,18 @@ export async function POST(request: Request): Promise<Response> {
     return jsonContentTypeResponse();
   }
 
-  const parsedRequest = botProfileMutationSchema.safeParse(
-    await request.json().catch(() => undefined),
-  );
-  if (!parsedRequest.success) {
-    return frontendApiErrorResponse(normalizeValidationError(parsedRequest.error));
-  }
-
   const token = await getSessionToken();
   if (!token) {
     return authenticationRequiredResponse();
+  }
+
+  const requestBody = await readJsonBody(request);
+  if (!requestBody.ok) {
+    return frontendApiErrorResponse(requestBody.error);
+  }
+  const parsedRequest = botProfileMutationSchema.safeParse(requestBody.value);
+  if (!parsedRequest.success) {
+    return frontendApiErrorResponse(normalizeValidationError(parsedRequest.error));
   }
 
   let backendResponse: Response;

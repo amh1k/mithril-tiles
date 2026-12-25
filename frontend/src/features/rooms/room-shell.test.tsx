@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -10,9 +10,11 @@ import {
 
 import type { Principal } from "@/features/auth/schemas";
 import type { RealtimeRoomSnapshot } from "@/features/realtime/protocol";
-import type { RoomSocketStatus } from "@/features/realtime/use-room-socket";
+import type {
+  RoomSocketFailureReason,
+  RoomSocketStatus,
+} from "@/features/realtime/use-room-socket";
 import type { RoomCode } from "@/features/rooms/room-code";
-import { useRoomStore } from "@/stores/room-store";
 import { renderWithQueryClient } from "@/test/render-with-query-client";
 import { RoomShell } from "./room-shell";
 
@@ -38,36 +40,35 @@ const principal: Principal = {
 };
 
 function renderRoomShell({
-  drawStrokes = [],
+  canReconnect = false,
   drawerWord = null,
   errorMessage,
-  finalScoresResponse,
+  failureReason = null,
+  finalScoresResponse = { json: async () => ({}), ok: false },
   gameEndedAt = null,
   guessResults = [],
+  hasReceivedSnapshot,
+  leave = vi.fn(),
   messages = [],
   participantPrincipalResponses = [],
+  reconnect = vi.fn(),
   roomSnapshot = null,
   sendChatMessage = vi.fn(),
   sendDrawStroke = vi.fn(),
   startGameResponse,
   status = "connected",
+  wordPacksResponse = () => ({
+    json: async () => ({ word_packs: wordPacks }),
+    ok: true,
+  }),
 }: {
-  drawStrokes?: Array<{
-    id: number;
-    stroke: {
-      brush_size: number;
-      color: string;
-      from_x: number;
-      from_y: number;
-      to_x: number;
-      to_y: number;
-    };
-  }>;
+  canReconnect?: boolean;
   drawerWord?: {
     word: string;
     round_number: number;
   } | null;
   errorMessage?: string;
+  failureReason?: RoomSocketFailureReason | null;
   finalScoresResponse?: unknown;
   gameEndedAt?: number | null;
   guessResults?: Array<{
@@ -78,43 +79,37 @@ function renderRoomShell({
       points_awarded: number;
     };
   }>;
+  hasReceivedSnapshot?: boolean;
+  leave?: () => void;
   messages?: Array<{ id: number; text: string }>;
   participantPrincipalResponses?: unknown[];
+  reconnect?: () => void;
   roomSnapshot?: RealtimeRoomSnapshot | null;
   sendChatMessage?: ReturnType<typeof vi.fn>;
   sendDrawStroke?: ReturnType<typeof vi.fn>;
   startGameResponse?: unknown;
   status?: RoomSocketStatus;
+  wordPacksResponse?: () => unknown;
 } = {}) {
-  if (finalScoresResponse !== undefined) {
-    fetchMock.mockResolvedValueOnce(finalScoresResponse);
-  }
-  const storedSnapshot = useRoomStore.getState().snapshot;
-  const shouldLoadBotProfiles =
-    storedSnapshot === null ||
-    (storedSnapshot.phase === "lobby" &&
-      storedSnapshot.players.some(
-        (player) => player.id === principal.id && player.isHost,
-      ));
-  if (shouldLoadBotProfiles) {
-    mockBotProfilesResponse();
-  }
-  mockWordPacksResponse();
-  for (const principalResponse of participantPrincipalResponses) {
-    fetchMock.mockResolvedValueOnce(principalResponse);
-  }
-  if (startGameResponse !== undefined) {
-    fetchMock.mockResolvedValueOnce(startGameResponse);
-  }
+  routeFetch({
+    finalScoresResponse,
+    participantPrincipalResponses,
+    startGameResponse,
+    wordPacksResponse,
+  });
 
   useRoomSocketMock.mockReturnValue({
-    drawStrokes,
+    canReconnect,
     drawerWord,
     errorMessage,
+    failureReason,
     gameEndedAt,
     guessResults,
     guesserWord: null,
+    hasReceivedSnapshot,
+    leave,
     messages,
+    reconnect,
     retryAttempt: 0,
     roomSnapshot,
     sendChatMessage,
@@ -125,11 +120,12 @@ function renderRoomShell({
     <div data-testid="drawing-canvas" />
   ));
 
-  renderWithQueryClient(
+  const view = renderWithQueryClient(
     <RoomShell principal={principal} roomCode={"ROOM01" as RoomCode} />,
   );
 
   return {
+    rerender: view.rerender,
     sendChatMessage,
     sendDrawStroke,
   };
@@ -138,7 +134,6 @@ function renderRoomShell({
 describe("RoomShell", () => {
   afterEach(() => {
     vi.clearAllMocks();
-    useRoomStore.getState().resetRoom();
   });
 
   it("renders room context and received chat messages", async () => {
@@ -251,9 +246,10 @@ describe("RoomShell", () => {
 
   it("lets players choose a drawing color", async () => {
     const user = userEvent.setup();
-    renderRoomShell();
-
-    await lockDefaultWordPack(user);
+    renderRoomShell({
+      roomSnapshot: activeRoundSnapshot({ drawerId: principal.id }),
+    });
+    await screen.findByText("Your turn to draw");
 
     const black = screen.getByRole("radio", { name: "Black" });
     const red = screen.getByRole("radio", { name: "Red" });
@@ -268,9 +264,10 @@ describe("RoomShell", () => {
 
   it("lets players choose the eraser tool", async () => {
     const user = userEvent.setup();
-    renderRoomShell();
-
-    await lockDefaultWordPack(user);
+    renderRoomShell({
+      roomSnapshot: activeRoundSnapshot({ drawerId: principal.id }),
+    });
+    await screen.findByText("Your turn to draw");
 
     const black = screen.getByRole("radio", { name: "Black" });
     const eraser = screen.getByRole("radio", { name: "Eraser" });
@@ -283,9 +280,10 @@ describe("RoomShell", () => {
 
   it("lets players choose a brush size for drawing and erasing", async () => {
     const user = userEvent.setup();
-    renderRoomShell();
-
-    await lockDefaultWordPack(user);
+    renderRoomShell({
+      roomSnapshot: activeRoundSnapshot({ drawerId: principal.id }),
+    });
+    await screen.findByText("Your turn to draw");
 
     const mediumBrush = screen.getByRole("radio", { name: "Medium brush" });
     const broadBrush = screen.getByRole("radio", { name: "Broad brush" });
@@ -362,6 +360,40 @@ describe("RoomShell", () => {
     ).toBeInTheDocument();
   });
 
+  it("explains why joining failed and offers a manual reconnect", async () => {
+    const user = userEvent.setup();
+    const reconnect = vi.fn();
+    renderRoomShell({
+      canReconnect: true,
+      errorMessage: "This room is full.",
+      hasReceivedSnapshot: false,
+      reconnect,
+      status: "failed",
+    });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("This room is full.");
+    await user.click(screen.getByRole("button", { name: "Reconnect" }));
+
+    expect(reconnect).toHaveBeenCalledOnce();
+  });
+
+  it("offers a reconnect in the room only when it can help", async () => {
+    const user = userEvent.setup();
+    renderRoomShell({
+      canReconnect: false,
+      errorMessage: "You left this room.",
+      hasReceivedSnapshot: true,
+      status: "failed",
+    });
+
+    await lockDefaultWordPack(user);
+
+    expect(screen.getByText("You left this room.")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Reconnect" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows reconnect progress without enabling chat", async () => {
     const user = userEvent.setup();
     renderRoomShell({
@@ -378,28 +410,6 @@ describe("RoomShell", () => {
   });
 
   it("shows ranked final scores and provides an exit route", async () => {
-    const user = userEvent.setup();
-    useRoomStore.getState().setSnapshot({
-      canStartGame: false,
-      drawerName: null,
-      gameId: "550e8400-e29b-41d4-a716-446655440010",
-      modeLabel: "Drawing",
-      phase: "ended",
-      players: [
-        {
-          displayName: principal.display_name,
-          id: principal.id,
-          isDrawer: false,
-          isHost: true,
-          principalType: "guest",
-          score: 120,
-        },
-      ],
-      roundEndsAt: null,
-      roundLabel: "Complete",
-      roundStartedAt: null,
-      serverTime: null,
-    });
     renderRoomShell({
       finalScoresResponse: {
         json: async () => ({
@@ -426,7 +436,12 @@ describe("RoomShell", () => {
         }),
         ok: true,
       },
-      gameEndedAt: Date.now(),
+      roomSnapshot: {
+        ...activeRoundSnapshot({ drawerId: playerTwoId }),
+        game_state: "completed",
+        host_id: playerTwoId,
+        round_state: "idle",
+      },
       participantPrincipalResponses: [
         {
           json: async () => ({
@@ -451,10 +466,12 @@ describe("RoomShell", () => {
       ],
     });
 
-    await lockDefaultWordPack(user);
-
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
-    expect(screen.getByText("Aragorn takes the crown.")).toBeInTheDocument();
+    // The name in the room wins over the name saved with the scores.
+    expect(screen.getByText("Player One takes the crown.")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("dialog")).getByText("You"),
+    ).toBeInTheDocument();
     expect(screen.getByText("Legolas")).toBeInTheDocument();
     expect(screen.getByText("120")).toBeInTheDocument();
     expect(screen.getByText("Winner")).toBeInTheDocument();
@@ -465,6 +482,133 @@ describe("RoomShell", () => {
     expect(
       screen.getByRole("link", { name: "Choose another room" }),
     ).toHaveAttribute("href", "/play");
+  });
+
+  it.each([
+    ["the old text message", { gameEndedAt: 1 }],
+    [
+      "a refused reconnect after missing the end",
+      { failureReason: "room_unavailable", status: "failed" },
+    ],
+  ] as const)("shows the final scores after %s", async (_name, signs) => {
+    renderRoomShell({
+      ...signs,
+      finalScoresResponse: {
+        json: async () => ({ game_final_scores: [] }),
+        ok: true,
+      },
+      roomSnapshot: activeRoundSnapshot({ drawerId: playerTwoId }),
+    });
+
+    expect(await screen.findByText("No final scores")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["the old text message", { gameEndedAt: 1 }],
+    [
+      "a refused reconnect",
+      { failureReason: "room_unavailable", status: "failed" },
+    ],
+  ] as const)("trusts an abandoned snapshot over %s", async (_name, signs) => {
+    renderRoomShell({
+      ...signs,
+      roomSnapshot: {
+        ...activeRoundSnapshot({ drawerId: playerTwoId }),
+        game_state: "abandoned",
+        round_state: "idle",
+      },
+    });
+
+    expect(
+      await screen.findByRole("dialog", { name: "Game abandoned" }),
+    ).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      expect.stringContaining("final-scores"),
+      expect.anything(),
+    );
+  });
+
+  it("shows a game that a restart interrupted as abandoned", async () => {
+    renderRoomShell({
+      failureReason: "game_interrupted",
+      finalScoresResponse: {
+        json: async () => ({ game_final_scores: [] }),
+        ok: true,
+      },
+      roomSnapshot: activeRoundSnapshot({ drawerId: playerTwoId }),
+      status: "failed",
+    });
+
+    expect(
+      await screen.findByRole("dialog", { name: "Game abandoned" }),
+    ).toHaveTextContent("the server restarted");
+  });
+
+  it("shows the final scores of a game that finished before a restart", async () => {
+    renderRoomShell({
+      failureReason: "game_interrupted",
+      finalScoresResponse: {
+        json: async () => ({
+          game_final_scores: [
+            {
+              created_at: "2026-07-07T00:00:00Z",
+              final_rank: 1,
+              final_score: 120,
+              game_id: "550e8400-e29b-41d4-a716-446655440002",
+              id: "550e8400-e29b-41d4-a716-446655440009",
+              is_winner: true,
+              participant_id: playerTwoId,
+            },
+          ],
+        }),
+        ok: true,
+      },
+      roomSnapshot: activeRoundSnapshot({ drawerId: playerTwoId }),
+      status: "failed",
+    });
+
+    expect(await screen.findByText("Winner")).toBeInTheDocument();
+    expect(screen.queryByText("Game abandoned")).not.toBeInTheDocument();
+  });
+
+  it("gives up the seat through the links of the end screen", async () => {
+    const user = userEvent.setup();
+    const leave = vi.fn();
+    // jsdom cannot follow links.
+    const stay = (event: Event) => event.preventDefault();
+    window.addEventListener("click", stay);
+    renderRoomShell({
+      leave,
+      roomSnapshot: {
+        ...activeRoundSnapshot({ drawerId: playerTwoId }),
+        game_state: "abandoned",
+        round_state: "idle",
+      },
+    });
+
+    await user.click(
+      await screen.findByRole("link", { name: "Choose another room" }),
+    );
+    window.removeEventListener("click", stay);
+
+    expect(leave).toHaveBeenCalledOnce();
+  });
+
+  it("shows a running game to a host whose word pack is no longer offered", async () => {
+    renderRoomShell({
+      roomSnapshot: {
+        ...activeRoundSnapshot({ drawerId: playerTwoId }),
+        game: {
+          ...activeRoundSnapshot({ drawerId: playerTwoId }).game!,
+          word_pack_id: "550e8400-e29b-41d4-a716-446655440099",
+        },
+      },
+    });
+
+    expect(await screen.findByText("Game in progress")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Pick the theme for this room"),
+    ).not.toBeInTheDocument();
   });
 
   it("loads word packs for the room", async () => {
@@ -482,38 +626,38 @@ describe("RoomShell", () => {
     );
   });
 
-  it("sends non-host players directly to the lobby", async () => {
-    useRoomStore.getState().setSnapshot({
-      canStartGame: false,
-      drawerName: null,
-      gameId: null,
-      modeLabel: "Free draw",
-      phase: "lobby",
-      players: [
-        {
-          displayName: "Player One",
-          id: principal.id,
-          isDrawer: false,
-          isHost: false,
-          principalType: "guest",
-          score: 0,
-        },
-        {
-          displayName: "Player Two",
-          id: "550e8400-e29b-41d4-a716-446655440002",
-          isDrawer: false,
-          isHost: true,
-          principalType: "guest",
-          score: 0,
-        },
-      ],
-      roundEndsAt: null,
-      roundLabel: "Lobby",
-      roundStartedAt: null,
-      serverTime: null,
+  it.each(["host", "guest"])("lets the %s load the word packs again", async (role) => {
+    const user = userEvent.setup();
+    let isFailing = true;
+    renderRoomShell({
+      roomSnapshot: lobbySnapshot({
+        hostId: role === "host" ? principal.id : playerTwoId,
+      }),
+      wordPacksResponse: () =>
+        isFailing
+          ? { json: async () => ({}), ok: false }
+          : { json: async () => ({ word_packs: wordPacks }), ok: true },
     });
+    expect(
+      await screen.findByText("Word packs could not be loaded."),
+    ).toBeInTheDocument();
 
-    renderRoomShell();
+    isFailing = false;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(
+      await screen.findByText(
+        role === "host"
+          ? "Pick the theme for this room"
+          : "The host chooses the word pack for this game.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("sends non-host players directly to the lobby", async () => {
+    renderRoomShell({
+      roomSnapshot: lobbySnapshot({ hostId: playerTwoId }),
+    });
 
     expect(await screen.findByText("Game lobby")).toBeInTheDocument();
     expect(
@@ -546,10 +690,43 @@ describe("RoomShell", () => {
     expect(
       await screen.findByText("Game start request accepted."),
     ).toBeInTheDocument();
-    expect(screen.getAllByText(/Round 1/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Player Two")).not.toHaveLength(0);
+  });
+
+  it("waits for the realtime snapshot instead of trusting the start response", async () => {
+    const user = userEvent.setup();
+    renderRoomShell({
+      startGameResponse: {
+        json: async () => validStartGameResponse(),
+        ok: true,
+      },
+    });
+
+    await lockDefaultWordPack(user);
+    await user.click(screen.getByRole("button", { name: "Start game" }));
+    await screen.findByText("Game start request accepted.");
+
+    expect(screen.getByText("Game lobby")).toBeInTheDocument();
+  });
+
+  it("starts afresh when the player moves to another room", async () => {
+    const user = userEvent.setup();
+    const { rerender } = renderRoomShell({
+      roomSnapshot: lobbySnapshot({ hostId: principal.id }),
+    });
+    await lockDefaultWordPack(user);
+    expect(screen.getByText("Player Two")).toBeInTheDocument();
+
+    useRoomSocketMock.mockReturnValue({
+      ...useRoomSocketMock.mock.results.at(-1)?.value,
+      roomSnapshot: null,
+    });
+    rerender(
+      <RoomShell principal={principal} roomCode={"ROOM02" as RoomCode} />,
+    );
+
+    expect(screen.queryByText("Player Two")).not.toBeInTheDocument();
     expect(
-      screen.getByText("Current players and round scores."),
+      await screen.findByText("Pick the theme for this room"),
     ).toBeInTheDocument();
   });
 
@@ -580,27 +757,11 @@ describe("RoomShell", () => {
   });
 
   it("keeps canvas strokes local for non-drawers after game start", async () => {
-    const user = userEvent.setup();
-    const sendDrawStroke = vi.fn();
     renderRoomShell({
-      sendDrawStroke,
-      startGameResponse: {
-        json: async () => validStartGameResponse(),
-        ok: true,
-      },
+      roomSnapshot: activeRoundSnapshot({ drawerId: playerTwoId }),
     });
 
-    expect(drawingCanvasMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        onStroke: undefined,
-      }),
-      undefined,
-    );
-
-    await lockDefaultWordPack(user);
-    await user.click(screen.getByRole("button", { name: "Start game" }));
-    await screen.findByText("Game start request accepted.");
-
+    expect(await screen.findByText("Watching Player Two")).toBeInTheDocument();
     expect(drawingCanvasMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         disabled: true,
@@ -608,46 +769,38 @@ describe("RoomShell", () => {
       }),
       undefined,
     );
-    expect(screen.getByText("Watching Player Two")).toBeInTheDocument();
     expect(
       screen.queryByRole("group", { name: "Drawing tool" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Chat message")).toHaveAttribute(
-      "placeholder",
-      "Type /guess followed by your answer",
+    expect(screen.getByLabelText("Your guess")).toBeEnabled();
+  });
+
+  it("tells players with the same name apart by their id", async () => {
+    const snapshot = activeRoundSnapshot({ drawerId: playerTwoId });
+    snapshot.players[1].display_name = principal.display_name;
+    renderRoomShell({ roomSnapshot: snapshot });
+
+    expect(
+      await screen.findByText(`Watching ${principal.display_name}`),
+    ).toBeInTheDocument();
+    expect(drawingCanvasMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ disabled: true, onStroke: undefined }),
+      undefined,
     );
   });
 
   it("connects canvas strokes to the room socket for the drawer", async () => {
-    const user = userEvent.setup();
     const sendDrawStroke = vi.fn();
     renderRoomShell({
       drawerWord: {
         word: "Gandalf",
         round_number: 1,
       },
+      roomSnapshot: activeRoundSnapshot({ drawerId: principal.id }),
       sendDrawStroke,
-      startGameResponse: {
-        json: async () =>
-          validStartGameResponse({
-            drawerParticipantId: "550e8400-e29b-41d4-a716-446655440011",
-          }),
-        ok: true,
-      },
     });
 
-    expect(drawingCanvasMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        disabled: false,
-        onStroke: undefined,
-      }),
-      undefined,
-    );
-
-    await lockDefaultWordPack(user);
-    await user.click(screen.getByRole("button", { name: "Start game" }));
-    await screen.findByText("Game start request accepted.");
-
+    expect(await screen.findByText("Your turn to draw")).toBeInTheDocument();
     expect(drawingCanvasMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         disabled: false,
@@ -655,11 +808,57 @@ describe("RoomShell", () => {
       }),
       undefined,
     );
-    expect(screen.getByText("Your turn to draw")).toBeInTheDocument();
     expect(screen.getByText("Your word: Gandalf")).toBeInTheDocument();
     expect(
       screen.getByRole("group", { name: "Drawing tool" }),
     ).toBeInTheDocument();
+  });
+
+  it("remembers a correct guess after joining the round again", async () => {
+    const snapshot = activeRoundSnapshot({ drawerId: playerTwoId });
+    snapshot.players[0].score = 80;
+    renderRoomShell({ roomSnapshot: snapshot });
+
+    expect(await screen.findByText(/You found the word!/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Your guess")).not.toBeInTheDocument();
+  });
+
+  it("lets everyone practice in the lobby without sending anything", async () => {
+    renderRoomShell({ roomSnapshot: lobbySnapshot({ hostId: playerTwoId }) });
+
+    expect(
+      await screen.findByText("Test the canvas while everyone gets ready."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("group", { name: "Drawing tool" }),
+    ).toBeInTheDocument();
+    expect(drawingCanvasMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ disabled: false, onStroke: undefined }),
+      undefined,
+    );
+  });
+
+  it.each([
+    ["between rounds", { round_state: "idle" }, "connected"],
+    ["after the game", { game_state: "abandoned" }, "connected"],
+    ["while disconnected", {}, "reconnecting"],
+  ] as const)("does not let the drawer draw %s", async (_name, state, status) => {
+    renderRoomShell({
+      roomSnapshot: {
+        ...activeRoundSnapshot({ drawerId: principal.id }),
+        ...state,
+      },
+      status,
+    });
+
+    expect(await screen.findByTestId("drawing-canvas")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Test the canvas while everyone gets ready."),
+    ).not.toBeInTheDocument();
+    expect(drawingCanvasMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ disabled: true, onStroke: undefined }),
+      undefined,
+    );
   });
 
   it("keeps the game idle when an accepted start response is invalid", async () => {
@@ -689,6 +888,8 @@ describe("RoomShell", () => {
     renderRoomShell({
       startGameResponse: {
         json: async () => ({
+          status: 409,
+          code: "conflict",
           message: "game has already started",
         }),
         ok: false,
@@ -710,46 +911,115 @@ async function lockDefaultWordPack(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "Lock word pack" }));
 }
 
-function mockWordPacksResponse() {
-  fetchMock.mockResolvedValueOnce({
-    json: async () => ({
-      word_packs: [
-        {
-          created_at: "2026-07-07T00:00:00Z",
-          description: "Fantasy words",
-          id: "550e8400-e29b-41d4-a716-446655440001",
-          is_active: true,
-          name: "Fantasy Pack",
-          slug: "fantasy-pack",
-          updated_at: "2026-07-07T00:00:00Z",
-        },
-        {
-          created_at: "2026-07-07T00:00:00Z",
-          description: "Animal words",
-          id: "550e8400-e29b-41d4-a716-446655440002",
-          is_active: true,
-          name: "Animals Pack",
-          slug: "animals-pack",
-          updated_at: "2026-07-07T00:00:00Z",
-        },
-      ],
-    }),
-    ok: true,
-  });
-}
-
-function mockBotProfilesResponse() {
-  fetchMock.mockResolvedValueOnce({
-    json: async () => ({ bot_profiles: [] }),
-    ok: true,
-  });
-}
-
-function validStartGameResponse({
-  drawerParticipantId = "550e8400-e29b-41d4-a716-446655440012",
+/** Answers each request by its address, whatever order they arrive in. */
+function routeFetch({
+  finalScoresResponse,
+  participantPrincipalResponses,
+  startGameResponse,
+  wordPacksResponse,
 }: {
-  drawerParticipantId?: string;
-} = {}) {
+  finalScoresResponse?: unknown;
+  participantPrincipalResponses: unknown[];
+  startGameResponse?: unknown;
+  wordPacksResponse: () => unknown;
+}) {
+  const principalResponses = [...participantPrincipalResponses];
+
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url === "/api/bot-profiles") {
+      return { json: async () => ({ bot_profiles: [] }), ok: true };
+    }
+    if (url === "/api/word-packs") {
+      return wordPacksResponse();
+    }
+    if (url.endsWith("/principal")) {
+      return principalResponses.shift();
+    }
+    if (url.endsWith("/final-scores")) {
+      return finalScoresResponse;
+    }
+    if (url.endsWith("/start")) {
+      return startGameResponse;
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  });
+}
+
+const wordPacks = [
+  {
+    created_at: "2026-07-07T00:00:00Z",
+    description: "Fantasy words",
+    id: "550e8400-e29b-41d4-a716-446655440001",
+    is_active: true,
+    name: "Fantasy Pack",
+    slug: "fantasy-pack",
+    updated_at: "2026-07-07T00:00:00Z",
+  },
+  {
+    created_at: "2026-07-07T00:00:00Z",
+    description: "Animal words",
+    id: "550e8400-e29b-41d4-a716-446655440002",
+    is_active: true,
+    name: "Animals Pack",
+    slug: "animals-pack",
+    updated_at: "2026-07-07T00:00:00Z",
+  },
+];
+
+const playerTwoId = "550e8400-e29b-41d4-a716-446655440003";
+
+function activeRoundSnapshot({
+  drawerId,
+}: {
+  drawerId: string;
+}): RealtimeRoomSnapshot {
+  return {
+    version: 1,
+    room_code: "ROOM01",
+    game_state: "started",
+    round_state: "started",
+    host_id: principal.id,
+    players: [
+      {
+        id: principal.id,
+        type: "guest",
+        display_name: principal.display_name,
+        score: 0,
+        is_connected: true,
+      },
+      {
+        id: playerTwoId,
+        type: "guest",
+        display_name: "Player Two",
+        score: 0,
+        is_connected: true,
+      },
+    ],
+    game: {
+      id: "550e8400-e29b-41d4-a716-446655440010",
+      word_pack_id: "550e8400-e29b-41d4-a716-446655440001",
+      round_number: 1,
+      total_rounds: 2,
+      drawer_id: drawerId,
+      round_started_at: "2026-07-07T00:00:00Z",
+      round_ends_at: "2026-07-07T00:01:00Z",
+    },
+    canvas: { revision: 0 },
+    server_time: "2026-07-07T00:00:05Z",
+  };
+}
+
+function lobbySnapshot({ hostId }: { hostId: string }): RealtimeRoomSnapshot {
+  return {
+    ...activeRoundSnapshot({ drawerId: playerTwoId }),
+    game: null,
+    game_state: "idle",
+    host_id: hostId,
+    round_state: "idle",
+  };
+}
+
+function validStartGameResponse() {
   return {
     game: {
       id: "550e8400-e29b-41d4-a716-446655440010",
@@ -787,9 +1057,7 @@ function validStartGameResponse({
       id: "550e8400-e29b-41d4-a716-446655440013",
       game_id: "550e8400-e29b-41d4-a716-446655440010",
       round_number: 1,
-      drawer_participant_id: drawerParticipantId,
-      word_id: "550e8400-e29b-41d4-a716-446655440014",
-      word_text_snapshot: "castle",
+      drawer_participant_id: "550e8400-e29b-41d4-a716-446655440012",
       status: "started",
       duration_seconds: 60,
       started_at: "2026-07-07T00:00:00Z",

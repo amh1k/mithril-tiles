@@ -9,6 +9,7 @@ import {
   normalizeValidationError,
   type FrontendApiError,
 } from "@/lib/api/errors";
+import { readJsonBody } from "@/lib/api/json-body";
 import {
   hasJsonContentType,
   hasTrustedMutationOrigin,
@@ -45,18 +46,20 @@ export async function PATCH(
     return notFoundResponse();
   }
 
-  const parsedRequest = wordPackMutationSchema.safeParse(
-    await request.json().catch(() => undefined),
-  );
+  const token = await getSessionToken();
+  if (!token) {
+    return authenticationRequiredResponse();
+  }
+
+  const requestBody = await readJsonBody(request);
+  if (!requestBody.ok) {
+    return frontendApiErrorResponse(requestBody.error);
+  }
+  const parsedRequest = wordPackMutationSchema.safeParse(requestBody.value);
   if (!parsedRequest.success) {
     return frontendApiErrorResponse(
       normalizeValidationError(parsedRequest.error),
     );
-  }
-
-  const token = await getSessionToken();
-  if (!token) {
-    return authenticationRequiredResponse();
   }
 
   let backendResponse: Response;

@@ -11,6 +11,7 @@ import {
   normalizeValidationError,
   type FrontendApiError,
 } from "@/lib/api/errors";
+import { readJsonBody } from "@/lib/api/json-body";
 import {
   hasJsonContentType,
   hasTrustedMutationOrigin,
@@ -22,6 +23,16 @@ const backendUnavailableError: FrontendApiError = {
   status: 502,
   code: "server_error",
   message: "The game service is temporarily unavailable.",
+};
+
+// Starting writes the game, its players and the first round, which can take
+// longer than an ordinary request.
+const START_TIMEOUT_MS = 15_000;
+const startTimedOutError: FrontendApiError = {
+  status: 504,
+  code: "server_error",
+  message:
+    "Starting the game took too long. Wait a moment to see whether it begins, then try again.",
 };
 
 type RouteContext = {
@@ -57,14 +68,6 @@ export async function POST(
     );
   }
 
-  const requestBody = await request.json().catch(() => undefined);
-  const parsedRequest = startGameRequestSchema.safeParse(requestBody);
-  if (!parsedRequest.success) {
-    return frontendApiErrorResponse(
-      normalizeValidationError(parsedRequest.error),
-    );
-  }
-
   const token = await getSessionToken();
   if (!token) {
     return frontendApiErrorResponse({
@@ -72,6 +75,17 @@ export async function POST(
       code: "unauthorized",
       message: "Authentication is required.",
     });
+  }
+
+  const requestBody = await readJsonBody(request);
+  if (!requestBody.ok) {
+    return frontendApiErrorResponse(requestBody.error);
+  }
+  const parsedRequest = startGameRequestSchema.safeParse(requestBody.value);
+  if (!parsedRequest.success) {
+    return frontendApiErrorResponse(
+      normalizeValidationError(parsedRequest.error),
+    );
   }
 
   let backendResponse: Response;
@@ -86,12 +100,20 @@ export async function POST(
           word_pack_id: parsedRequest.data.word_pack_id,
         },
         method: "POST",
+        timeoutMs: START_TIMEOUT_MS,
       },
     );
-  } catch {
-    return frontendApiErrorResponse(backendUnavailableError);
+  } catch (error) {
+    return frontendApiErrorResponse(
+      error instanceof Error && error.name === "TimeoutError"
+        ? startTimedOutError
+        : backendUnavailableError,
+    );
   }
 
+  if (backendResponse.status === 504) {
+    return frontendApiErrorResponse(startTimedOutError);
+  }
   if (!backendResponse.ok) {
     return frontendApiErrorResponse(
       await normalizeBackendError(backendResponse),

@@ -8,33 +8,28 @@ export const wordPackSchema = z.object({
   name: z.string(),
   slug: z.string(),
   updated_at: z.iso.datetime({ offset: true }),
+  word_count: z.number().int().nonnegative().optional(),
 });
+
+// Older backends encode an empty list as null.
+const wordPackListSchema = z
+  .array(wordPackSchema)
+  .nullable()
+  .transform((wordPacks) => wordPacks ?? []);
 
 export const wordPackResponseSchema = z.object({
   word_pack: wordPackSchema,
 });
 
 export const wordPacksResponseSchema = z.object({
-  word_packs: z.array(wordPackSchema),
+  word_packs: wordPackListSchema,
 });
-
-export const backendGetWordPackResponseSchema = z
-  .union([
-    wordPackResponseSchema,
-    z.object({
-      "word-pack": wordPackSchema,
-    }),
-  ])
-  .transform((response) => ({
-    word_pack:
-      "word_pack" in response ? response.word_pack : response["word-pack"],
-  }));
 
 export const backendWordPacksResponseSchema = z
   .union([
     wordPacksResponseSchema,
     z.object({
-      "word-packs": z.array(wordPackSchema),
+      "word-packs": wordPackListSchema,
     }),
   ])
   .transform((response) => ({
@@ -43,5 +38,9 @@ export const backendWordPacksResponseSchema = z
   }));
 
 export type WordPack = z.infer<typeof wordPackSchema>;
-export type WordPackResponse = z.infer<typeof wordPackResponseSchema>;
 export type WordPacksResponse = z.infer<typeof wordPacksResponseSchema>;
+
+/** Packs a host may start a game with. An unknown word count is allowed. */
+export function playableWordPacks(wordPacks: WordPack[]): WordPack[] {
+  return wordPacks.filter((pack) => pack.is_active && pack.word_count !== 0);
+}

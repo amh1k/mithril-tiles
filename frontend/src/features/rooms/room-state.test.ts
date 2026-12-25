@@ -4,7 +4,6 @@ import type { Principal } from "@/features/auth/schemas";
 import {
   createPlaceholderRoomSnapshot,
   realtimeSnapshotToRoomSnapshot,
-  startGameResponseToRoomSnapshot,
 } from "@/features/rooms/room-state";
 
 describe("createPlaceholderRoomSnapshot", () => {
@@ -17,18 +16,22 @@ describe("createPlaceholderRoomSnapshot", () => {
 
     expect(createPlaceholderRoomSnapshot(principal)).toEqual({
       canStartGame: false,
+      drawerId: null,
       drawerName: null,
       gameId: null,
-      modeLabel: "Free draw",
+      modeLabel: "Lobby",
+      outcome: null,
       phase: "lobby",
       players: [
         {
           displayName: "Player One",
           id: "550e8400-e29b-41d4-a716-446655440000",
+          isConnected: true,
           isDrawer: false,
           isHost: true,
           principalType: "guest",
           score: 0,
+          totalScore: null,
       },
     ],
     roundEndsAt: null,
@@ -36,87 +39,6 @@ describe("createPlaceholderRoomSnapshot", () => {
     roundStartedAt: null,
     serverTime: null,
   });
-  });
-});
-
-describe("startGameResponseToRoomSnapshot", () => {
-  it("maps a started game response into active room state", () => {
-    expect(
-      startGameResponseToRoomSnapshot({
-        game: {
-          id: "550e8400-e29b-41d4-a716-446655440010",
-          room_code: "ROOM01",
-          host_participant_id: "550e8400-e29b-41d4-a716-446655440011",
-          word_pack_id: "550e8400-e29b-41d4-a716-446655440001",
-          status: "started",
-          settings_snapshot: {},
-          started_at: "2026-07-07T00:00:00Z",
-          ended_at: null,
-        },
-        game_participants: [
-          {
-            id: "550e8400-e29b-41d4-a716-446655440011",
-            game_id: "550e8400-e29b-41d4-a716-446655440010",
-            guest_session_id: "550e8400-e29b-41d4-a716-446655440000",
-            display_name_snapshot: "Player One",
-            participant_type: "guest",
-            is_host: true,
-            joined_at: "2026-07-07T00:00:00Z",
-            left_at: null,
-          },
-          {
-            id: "550e8400-e29b-41d4-a716-446655440012",
-            game_id: "550e8400-e29b-41d4-a716-446655440010",
-            guest_session_id: "550e8400-e29b-41d4-a716-446655440002",
-            display_name_snapshot: "Player Two",
-            participant_type: "guest",
-            is_host: false,
-            joined_at: "2026-07-07T00:00:00Z",
-            left_at: null,
-          },
-        ],
-        round: {
-          id: "550e8400-e29b-41d4-a716-446655440013",
-          game_id: "550e8400-e29b-41d4-a716-446655440010",
-          round_number: 1,
-          drawer_participant_id: "550e8400-e29b-41d4-a716-446655440012",
-          word_id: "550e8400-e29b-41d4-a716-446655440014",
-          word_text_snapshot: "castle",
-          status: "started",
-          duration_seconds: 60,
-          started_at: "2026-07-07T00:00:00Z",
-          ended_at: null,
-        },
-      }),
-    ).toEqual({
-      canStartGame: false,
-      drawerName: "Player Two",
-      gameId: "550e8400-e29b-41d4-a716-446655440010",
-      modeLabel: "Drawing",
-      phase: "active_round",
-      players: [
-        {
-          displayName: "Player One",
-          id: "550e8400-e29b-41d4-a716-446655440011",
-          isDrawer: false,
-          isHost: true,
-          principalType: "guest",
-          score: 0,
-        },
-        {
-          displayName: "Player Two",
-          id: "550e8400-e29b-41d4-a716-446655440012",
-          isDrawer: true,
-          isHost: false,
-          principalType: "guest",
-          score: 0,
-        },
-      ],
-      roundEndsAt: "2026-07-07T00:01:00.000Z",
-      roundLabel: "Round 1",
-      roundStartedAt: "2026-07-07T00:00:00Z",
-      serverTime: null,
-    });
   });
 });
 
@@ -136,6 +58,7 @@ describe("realtimeSnapshotToRoomSnapshot", () => {
               type: "user",
               display_name: "Aragorn",
               score: 3,
+              total_score: 12,
               is_connected: true,
             },
             {
@@ -143,7 +66,7 @@ describe("realtimeSnapshotToRoomSnapshot", () => {
               type: "guest",
               display_name: "Gimli",
               score: 1,
-              is_connected: true,
+              is_connected: false,
             },
           ],
           game: {
@@ -164,32 +87,67 @@ describe("realtimeSnapshotToRoomSnapshot", () => {
       ),
     ).toEqual({
       canStartGame: false,
+      drawerId: "550e8400-e29b-41d4-a716-446655440001",
       drawerName: "Gimli",
       gameId: "550e8400-e29b-41d4-a716-446655440002",
       modeLabel: "Drawing",
+      outcome: null,
       phase: "active_round",
       players: [
         {
           displayName: "Aragorn",
           id: "550e8400-e29b-41d4-a716-446655440000",
+          isConnected: true,
           isDrawer: false,
           isHost: true,
           principalType: "user",
           score: 3,
+          totalScore: 12,
         },
         {
           displayName: "Gimli",
           id: "550e8400-e29b-41d4-a716-446655440001",
+          isConnected: false,
           isDrawer: true,
           isHost: false,
           principalType: "guest",
           score: 1,
+          totalScore: null,
         },
       ],
       roundEndsAt: "2026-07-09T10:00:20Z",
       roundLabel: "Round 1 of 2",
       roundStartedAt: "2026-07-09T10:00:00Z",
       serverTime: "2026-07-09T10:00:05Z",
+    });
+  });
+
+  it.each([
+    ["ending", "saving", "Game over"],
+    ["completed", "completed", "Game over"],
+    ["end_failed", "failed", "Game over"],
+    ["abandoned", "abandoned", "Game abandoned"],
+  ] as const)("treats a game that is %s as over", (state, outcome, modeLabel) => {
+    const result = realtimeSnapshotToRoomSnapshot(
+      {
+        version: 1,
+        room_code: "ROOM01",
+        game_state: state,
+        round_state: "idle",
+        host_id: "550e8400-e29b-41d4-a716-446655440000",
+        players: [],
+        game: null,
+        canvas: { revision: 0 },
+        server_time: "2026-07-09T10:00:05Z",
+      },
+      "550e8400-e29b-41d4-a716-446655440000",
+    );
+
+    expect(result).toMatchObject({
+      canStartGame: false,
+      modeLabel,
+      outcome,
+      phase: "ended",
     });
   });
 });

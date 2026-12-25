@@ -1,5 +1,10 @@
 import "server-only";
 
+import {
+  BFF_SECRET_HEADER,
+  CLIENT_IP_HEADER,
+  clientAddressHeaders,
+} from "@/lib/api/client-address";
 import { serverEnv } from "@/lib/env/server";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -43,6 +48,13 @@ export async function requestBackend(
 
   if (bearerToken) {
     headers.set("Authorization", `Bearer ${bearerToken}`);
+  }
+
+  // Only values derived from trusted configuration may reach the backend.
+  headers.delete(BFF_SECRET_HEADER);
+  headers.delete(CLIENT_IP_HEADER);
+  for (const [name, value] of Object.entries(await clientAddressHeaders())) {
+    headers.set(name, value);
   }
 
   const timeoutSignal = AbortSignal.timeout(timeoutMs);

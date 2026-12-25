@@ -16,6 +16,19 @@ const drawStrokeEnvelopeSchema = z.object({
   data: drawStrokeSchema,
 });
 
+export const canvasStateSchema = z.object({
+  round_number: z.number().int().positive(),
+  strokes: z
+    .array(drawStrokeSchema)
+    .nullable()
+    .transform((strokes) => strokes ?? []),
+});
+
+const canvasStateEnvelopeSchema = z.object({
+  type: z.literal("canvas_state"),
+  data: canvasStateSchema,
+});
+
 export const roomSnapshotSchema = z.object({
   version: z.literal(1),
   room_code: z.string().min(1),
@@ -26,6 +39,7 @@ export const roomSnapshotSchema = z.object({
     "ending",
     "completed",
     "end_failed",
+    "abandoned",
   ]),
   round_state: z.enum(["idle", "started"]),
   host_id: z.uuid(),
@@ -36,6 +50,7 @@ export const roomSnapshotSchema = z.object({
       display_name: z.string().min(1),
       avatar_url: z.string().nullable().optional(),
       score: z.number().int(),
+      total_score: z.number().int().optional(),
       is_connected: z.boolean(),
     }),
   ),
@@ -94,6 +109,7 @@ const guessResultEnvelopeSchema = z.object({
 });
 
 export type DrawStroke = z.infer<typeof drawStrokeSchema>;
+export type CanvasState = z.infer<typeof canvasStateSchema>;
 export type DrawerWord = z.infer<typeof drawerWordSchema>;
 export type GuesserWord = z.infer<typeof guesserWordSchema>;
 export type GuessResult = z.infer<typeof guessResultSchema>;
@@ -103,6 +119,10 @@ export type RoomSocketEvent =
   | {
       stroke: DrawStroke;
       type: "draw_stroke";
+    }
+  | {
+      canvasState: CanvasState;
+      type: "canvas_state";
     }
   | {
       snapshot: RealtimeRoomSnapshot;
@@ -158,6 +178,17 @@ export function parseRoomSocketMessage(data: unknown): RoomSocketEvent {
       return {
         stroke: drawStrokeEnvelope.data.data,
         type: "draw_stroke",
+      };
+    }
+
+    const canvasStateEnvelope = canvasStateEnvelopeSchema.safeParse(
+      parsedJson.value,
+    );
+
+    if (canvasStateEnvelope.success) {
+      return {
+        canvasState: canvasStateEnvelope.data.data,
+        type: "canvas_state",
       };
     }
 

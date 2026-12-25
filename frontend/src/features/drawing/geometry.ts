@@ -27,6 +27,18 @@ export function denormalizeCanvasPoint(
   };
 }
 
+/**
+ * A tap is sent as a very short line, because some browsers draw nothing for a
+ * line without any length.
+ */
+export function dotEndPoint(point: NormalizedPoint): NormalizedPoint {
+  const length = 0.0005;
+  return {
+    x: point.x + length <= 1 ? point.x + length : point.x - length,
+    y: point.y,
+  };
+}
+
 export function relativeBrushSize(
   brushSizePx: number,
   bounds: Pick<DOMRect, "height" | "width">,

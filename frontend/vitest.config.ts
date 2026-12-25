@@ -5,6 +5,10 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     tsconfigPaths: true,
+    alias: {
+      // Next.js resolves this marker itself; outside its bundler it is a no-op.
+      "server-only": "next/dist/compiled/server-only/empty.js",
+    },
   },
   test: {
     environment: "jsdom",

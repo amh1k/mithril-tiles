@@ -1,22 +1,47 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 import {
   brushSizePixels,
+  denormalizeCanvasPoint,
+  dotEndPoint,
   normalizeCanvasPoint,
   type NormalizedPoint,
 } from "@/features/drawing/geometry";
+import {
+  createStrokeStore,
+  type StrokeStore,
+} from "@/features/drawing/stroke-store";
 import type { DrawStroke } from "@/features/realtime/protocol";
 import { cn } from "@/lib/utils";
 
 export const CANVAS_PARCHMENT_COLOR = "#f3e7cf";
 
-type LocalStrokeSegment = {
+/** Width of the eraser compared to the chosen brush. */
+const ERASER_SCALE = 2.5;
+
+/**
+ * The time between two segments, whatever the refresh rate of the display. The
+ * server drops strokes above 120 per second, which others would see as gaps.
+ */
+const SEGMENT_INTERVAL_MS = 1_000 / 60;
+/** Frames come slightly early or late, which must not cost a whole frame. */
+const FRAME_TOLERANCE_MS = 1;
+
+type ActiveStroke = {
   brushSize: number;
   color: string;
-  from: NormalizedPoint;
-  to: NormalizedPoint;
+  /** The animation frame that will draw what happened since the last one. */
+  frame: number | null;
+  hasDrawn: boolean;
+  /** Where the last segment ended, which for a dot is beside the pointer. */
+  lastPoint: NormalizedPoint;
+  lastPointerPoint: NormalizedPoint;
+  /** When the next segment may be drawn, on the clock of animation frames. */
+  nextDrawAt: number;
+  nextPoint: NormalizedPoint | null;
+  pointerId: number;
 };
 
 type DrawingCanvasProps = {
@@ -26,11 +51,8 @@ type DrawingCanvasProps = {
   disabled?: boolean;
   isErasing?: boolean;
   onStroke?: (stroke: DrawStroke) => void;
-  remoteStrokes?: Array<{
-    id: number;
-    stroke: DrawStroke;
-  }>;
-  resetKey?: string | null;
+  /** The drawing to show. Local strokes are added to it as well. */
+  strokeStore?: StrokeStore;
 };
 
 export function DrawingCanvas({
@@ -40,176 +62,226 @@ export function DrawingCanvas({
   disabled = false,
   isErasing = false,
   onStroke,
-  remoteStrokes = [],
-  resetKey = null,
+  strokeStore,
 }: DrawingCanvasProps) {
+  const [ownStrokeStore] = useState(createStrokeStore);
+  const strokes = strokeStore ?? ownStrokeStore;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const drawingPointRef = useRef<NormalizedPoint | null>(null);
-  const renderedRemoteStrokeIdsRef = useRef(new Set<number>());
-  const strokesRef = useRef<LocalStrokeSegment[]>([]);
+  const activeStrokeRef = useRef<ActiveStroke | null>(null);
   const [canvasReady, setCanvasReady] = useState(false);
 
   useEffect(() => {
     const canvas = canvasRef.current;
-
-    drawingPointRef.current = null;
-    renderedRemoteStrokeIdsRef.current.clear();
-    strokesRef.current = [];
-
-    if (canvas === null) {
+    const context = canvas?.getContext("2d");
+    if (canvas === null || context == null) {
       return;
     }
 
-    const context = canvas.getContext("2d");
+    let size = { height: 0, width: 0 };
 
-    if (context === null) {
-      return;
-    }
-
-    const bounds = canvas.getBoundingClientRect();
-    context.clearRect(0, 0, bounds.width, bounds.height);
-  }, [resetKey]);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (canvas === null) {
-      return;
-    }
+    const redraw = () => {
+      context.clearRect(0, 0, size.width, size.height);
+      for (const stroke of strokes.getStrokes()) {
+        renderStroke(context, stroke, size);
+      }
+    };
 
     const resizeCanvas = () => {
-      const context = canvas.getContext("2d");
-      if (context === null) {
-        return;
-      }
-
       const bounds = canvas.getBoundingClientRect();
       const ratio = window.devicePixelRatio || 1;
 
+      size = { height: bounds.height, width: bounds.width };
       canvas.width = Math.round(bounds.width * ratio);
       canvas.height = Math.round(bounds.height * ratio);
-
       context.setTransform(ratio, 0, 0, ratio, 0, 0);
-      context.clearRect(0, 0, bounds.width, bounds.height);
-
-      for (const stroke of strokesRef.current) {
-        drawStrokeSegment(context, stroke, bounds);
-      }
-
+      redraw();
       setCanvasReady(true);
     };
 
-    if (typeof ResizeObserver === "undefined") {
-      resizeCanvas();
-      return;
-    }
+    const unsubscribe = strokes.subscribe((event) => {
+      if (event.type === "append") {
+        renderStroke(context, event.stroke, size);
+        return;
+      }
 
-    const resizeObserver = new ResizeObserver(resizeCanvas);
-    resizeObserver.observe(canvas);
+      cancelActiveStroke(activeStrokeRef);
+      redraw();
+    });
+    const resizeObserver =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(resizeCanvas);
+    resizeObserver?.observe(canvas);
+    // Zooming or changing screens can change the pixel ratio alone.
+    window.addEventListener("resize", resizeCanvas);
     resizeCanvas();
 
-    return () => resizeObserver.disconnect();
-  }, []);
+    return () => {
+      cancelActiveStroke(activeStrokeRef);
+      unsubscribe();
+      resizeObserver?.disconnect();
+      window.removeEventListener("resize", resizeCanvas);
+    };
+  }, [strokes]);
+
+  useEffect(() => {
+    if (disabled) {
+      cancelActiveStroke(activeStrokeRef);
+    }
+  }, [disabled]);
 
   function handlePointerDown(event: React.PointerEvent<HTMLCanvasElement>) {
-    if (disabled) {
+    if (
+      disabled ||
+      !event.isPrimary ||
+      event.button !== 0 ||
+      activeStrokeRef.current !== null
+    ) {
       return;
     }
 
+    const point = pointerEventToNormalizedPoint(event);
     event.currentTarget.setPointerCapture(event.pointerId);
-    drawingPointRef.current = pointerEventToNormalizedPoint(event);
+    activeStrokeRef.current = {
+      brushSize: isErasing ? brushSize * ERASER_SCALE : brushSize,
+      color,
+      frame: null,
+      hasDrawn: false,
+      lastPoint: point,
+      lastPointerPoint: point,
+      nextDrawAt: 0,
+      nextPoint: null,
+      pointerId: event.pointerId,
+    };
+    scheduleSegment(activeStrokeRef.current);
   }
 
   function handlePointerMove(event: React.PointerEvent<HTMLCanvasElement>) {
-    if (disabled || drawingPointRef.current === null) {
+    const activeStroke = activeStrokeRef.current;
+    if (activeStroke === null || event.pointerId !== activeStroke.pointerId) {
       return;
     }
 
-    const nextPoint = pointerEventToNormalizedPoint(event);
-    const stroke: LocalStrokeSegment = {
-      brushSize: isErasing ? brushSize * 2.5 : brushSize,
-      color,
-      from: drawingPointRef.current,
-      to: nextPoint,
-    };
-
-    strokesRef.current.push(stroke);
-    renderStroke(stroke);
-    onStroke?.(localSegmentToDrawStroke(stroke));
-    drawingPointRef.current = nextPoint;
+    activeStroke.nextPoint = pointerEventToNormalizedPoint(event);
+    scheduleSegment(activeStroke);
   }
 
   function handlePointerEnd(event: React.PointerEvent<HTMLCanvasElement>) {
-    drawingPointRef.current = null;
+    const activeStroke = activeStrokeRef.current;
+    if (activeStroke === null || event.pointerId !== activeStroke.pointerId) {
+      return;
+    }
+
+    if (event.type === "pointerup") {
+      activeStroke.nextPoint = pointerEventToNormalizedPoint(event);
+    }
+    cancelActiveStroke(activeStrokeRef);
+    drawSegment(activeStroke);
 
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
   }
 
-  function renderStroke(stroke: LocalStrokeSegment) {
-    const canvas = canvasRef.current;
-    if (canvas === null) {
-      return;
-    }
-
-    const context = canvas.getContext("2d");
-    if (context === null) {
-      return;
-    }
-
-    drawStrokeSegment(context, stroke, canvas.getBoundingClientRect());
-  }
-
-  useEffect(() => {
-    for (const remoteStroke of remoteStrokes) {
-      if (renderedRemoteStrokeIdsRef.current.has(remoteStroke.id)) {
-        continue;
+  /**
+   * Pointers and fast displays report far more often than is worth sending. The
+   * points in between are joined into one segment, here as well as for others.
+   */
+  function scheduleSegment(activeStroke: ActiveStroke) {
+    activeStroke.frame ??= requestAnimationFrame((time) => {
+      activeStroke.frame = null;
+      if (time < activeStroke.nextDrawAt - FRAME_TOLERANCE_MS) {
+        scheduleSegment(activeStroke);
+        return;
       }
 
-      renderedRemoteStrokeIdsRef.current.add(remoteStroke.id);
-      const stroke = drawStrokeToLocalSegment(remoteStroke.stroke);
-      strokesRef.current.push(stroke);
-      renderStroke(stroke);
+      // Counting from the planned time keeps the average at 60 per second when
+      // the frames do not fit the interval, as on a 144 Hz display.
+      const isLate = time - activeStroke.nextDrawAt > SEGMENT_INTERVAL_MS;
+      activeStroke.nextDrawAt =
+        (isLate ? time : activeStroke.nextDrawAt) + SEGMENT_INTERVAL_MS;
+      drawSegment(activeStroke);
+    });
+  }
+
+  /** Draws and sends the line since the last segment, or a dot for a tap. */
+  function drawSegment(activeStroke: ActiveStroke) {
+    const from = activeStroke.lastPoint;
+    const pointerPoint = activeStroke.nextPoint ?? activeStroke.lastPointerPoint;
+    const hasMoved =
+      pointerPoint.x !== activeStroke.lastPointerPoint.x ||
+      pointerPoint.y !== activeStroke.lastPointerPoint.y;
+
+    if (!hasMoved && activeStroke.hasDrawn) {
+      return;
     }
-  }, [remoteStrokes]);
+    const to = hasMoved ? pointerPoint : dotEndPoint(from);
+
+    const stroke: DrawStroke = {
+      brush_size: activeStroke.brushSize,
+      color: activeStroke.color,
+      from_x: from.x,
+      from_y: from.y,
+      to_x: to.x,
+      to_y: to.y,
+    };
+
+    activeStroke.hasDrawn = true;
+    activeStroke.lastPoint = to;
+    activeStroke.lastPointerPoint = pointerPoint;
+    activeStroke.nextPoint = null;
+    strokes.append(stroke);
+    onStroke?.(stroke);
+  }
 
   return (
     <div
       className={cn(
-        "relative min-h-[22rem] flex-1 overflow-hidden rounded-xl border border-[#9b7449]/65 bg-[#f3e7cf] shadow-[inset_0_2px_12px_rgba(85,55,32,0.14)]",
+        "flex aspect-[4/3] min-h-0 min-w-0 flex-1 items-center justify-center [container-type:size] lg:aspect-auto",
         className,
       )}
     >
-      <canvas
-        ref={canvasRef}
-        aria-label="Drawing canvas"
-        className={cn(
-          "h-full min-h-[22rem] w-full touch-none",
-          disabled
-            ? "cursor-default"
-            : isErasing
-              ? "cursor-cell"
-              : "cursor-crosshair",
+      {/* Every device shows the same shape, so drawings are never stretched. */}
+      <div className="relative aspect-[4/3] w-[min(100cqw,calc(100cqh*4/3))] overflow-hidden rounded-xl border border-[#9b7449]/65 bg-[#f3e7cf] shadow-[inset_0_2px_12px_rgba(85,55,32,0.14)]">
+        <canvas
+          ref={canvasRef}
+          aria-label="Drawing canvas"
+          className={cn(
+            "absolute inset-0 size-full touch-none",
+            disabled
+              ? "cursor-default"
+              : isErasing
+                ? "cursor-cell"
+                : "cursor-crosshair",
+          )}
+          onLostPointerCapture={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+        />
+
+        {disabled && (
+          <div className="pointer-events-none absolute left-3 top-3 rounded-full border border-[#8c6742]/55 bg-[#3a281b]/90 px-3 py-1 text-xs font-medium text-[#f4e4c8] shadow-sm backdrop-blur">
+            Viewing only
+          </div>
         )}
-        onPointerCancel={handlePointerEnd}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerEnd}
-      />
 
-      {disabled && (
-        <div className="pointer-events-none absolute left-3 top-3 rounded-full border border-[#8c6742]/55 bg-[#3a281b]/90 px-3 py-1 text-xs font-medium text-[#f4e4c8] shadow-sm backdrop-blur">
-          Viewing only
-        </div>
-      )}
-
-      {!canvasReady && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm font-medium text-[#71583f]">
-          Preparing canvas…
-        </div>
-      )}
+        {!canvasReady && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm font-medium text-[#71583f]">
+            Preparing canvas…
+          </div>
+        )}
+      </div>
     </div>
   );
+}
+
+function cancelActiveStroke(ref: RefObject<ActiveStroke | null>) {
+  if (ref.current?.frame != null) {
+    cancelAnimationFrame(ref.current.frame);
+  }
+  ref.current = null;
 }
 
 function pointerEventToNormalizedPoint(
@@ -226,43 +298,23 @@ function pointerEventToNormalizedPoint(
   );
 }
 
-function drawStrokeSegment(
+function renderStroke(
   context: CanvasRenderingContext2D,
-  stroke: LocalStrokeSegment,
+  stroke: DrawStroke,
   bounds: Pick<DOMRect, "height" | "width">,
 ) {
+  const from = denormalizeCanvasPoint(
+    { x: stroke.from_x, y: stroke.from_y },
+    bounds,
+  );
+  const to = denormalizeCanvasPoint({ x: stroke.to_x, y: stroke.to_y }, bounds);
+
   context.strokeStyle = stroke.color;
-  context.lineWidth = brushSizePixels(stroke.brushSize, bounds);
+  context.lineWidth = brushSizePixels(stroke.brush_size, bounds);
   context.lineCap = "round";
   context.lineJoin = "round";
   context.beginPath();
-  context.moveTo(stroke.from.x * bounds.width, stroke.from.y * bounds.height);
-  context.lineTo(stroke.to.x * bounds.width, stroke.to.y * bounds.height);
+  context.moveTo(from.x, from.y);
+  context.lineTo(to.x, to.y);
   context.stroke();
-}
-
-function localSegmentToDrawStroke(stroke: LocalStrokeSegment): DrawStroke {
-  return {
-    brush_size: stroke.brushSize,
-    color: stroke.color,
-    from_x: stroke.from.x,
-    from_y: stroke.from.y,
-    to_x: stroke.to.x,
-    to_y: stroke.to.y,
-  };
-}
-
-function drawStrokeToLocalSegment(stroke: DrawStroke): LocalStrokeSegment {
-  return {
-    brushSize: stroke.brush_size,
-    color: stroke.color,
-    from: {
-      x: stroke.from_x,
-      y: stroke.from_y,
-    },
-    to: {
-      x: stroke.to_x,
-      y: stroke.to_y,
-    },
-  };
 }
