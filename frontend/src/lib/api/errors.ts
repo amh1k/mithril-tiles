@@ -156,3 +156,21 @@ export async function normalizeBackendError(
 
   return error;
 }
+
+/**
+ * The message to show for an error body returned by a BFF route. Field errors
+ * carry the actual reason, so they replace the generic validation message.
+ */
+export function apiErrorMessage(body: unknown, fallback: string): string {
+  const parsedError = frontendApiErrorSchema.safeParse(body);
+  if (!parsedError.success) {
+    return fallback;
+  }
+
+  const fieldMessages = Object.entries(parsedError.data.fieldErrors ?? {}).map(
+    ([field, message]) => `${field.replaceAll("_", " ")}: ${message}`,
+  );
+  return fieldMessages.length > 0
+    ? fieldMessages.join(". ")
+    : parsedError.data.message;
+}

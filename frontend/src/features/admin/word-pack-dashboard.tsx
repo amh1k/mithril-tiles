@@ -14,7 +14,7 @@ import {
   type WordMutation,
 } from "@/features/admin/word-pack-management";
 import type { WordPack } from "@/features/rooms/word-pack";
-import { frontendApiErrorSchema } from "@/lib/api/errors";
+import { apiErrorMessage } from "@/lib/api/errors";
 
 type WordPackDashboardProps = {
   initialWordPacks: WordPack[];
@@ -548,8 +548,5 @@ function WordPackCard({
 }
 
 function readErrorMessage(body: unknown): string {
-  const parsedError = frontendApiErrorSchema.safeParse(body);
-  return parsedError.success
-    ? parsedError.data.message
-    : "The request could not be completed.";
+  return apiErrorMessage(body, "The request could not be completed.");
 }

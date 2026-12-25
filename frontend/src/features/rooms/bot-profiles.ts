@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import type { RoomCode } from "@/features/rooms/room-code";
-import { frontendApiErrorSchema } from "@/lib/api/errors";
+import { apiErrorMessage } from "@/lib/api/errors";
 
 export const botProfileSchema = z.object({
   id: z.uuid(),
@@ -97,8 +97,8 @@ async function mutateRoomBot(
 }
 
 async function responseErrorMessage(response: Response): Promise<string> {
-  const parsed = frontendApiErrorSchema.safeParse(
+  return apiErrorMessage(
     await response.json().catch(() => undefined),
+    "The bot request failed.",
   );
-  return parsed.success ? parsed.data.message : "The bot request failed.";
 }

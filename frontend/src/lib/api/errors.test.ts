@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import {
+  apiErrorMessage,
   normalizeBackendError,
   normalizeValidationError,
 } from "./errors";
@@ -50,5 +51,36 @@ describe("normalizeValidationError", () => {
         display_name: "Too small: expected string to have >=3 characters",
       },
     });
+  });
+});
+
+describe("apiErrorMessage", () => {
+  it.each([403, 404, 409, 422, 429])(
+    "keeps the backend's own message for status %i",
+    async (status) => {
+      const normalized = await normalizeBackendError(
+        Response.json({ error: "the reason" }, { status }),
+      );
+
+      expect(normalized.status).toBe(status);
+      expect(apiErrorMessage(normalized, "fallback")).toBe("the reason");
+    },
+  );
+
+  it("shows field errors instead of the generic validation message", async () => {
+    const normalized = await normalizeBackendError(
+      Response.json(
+        { error: { word_pack_id: "must contain at least one word" } },
+        { status: 422 },
+      ),
+    );
+
+    expect(apiErrorMessage(normalized, "fallback")).toBe(
+      "word pack id: must contain at least one word",
+    );
+  });
+
+  it("uses the fallback for an unrecognised body", () => {
+    expect(apiErrorMessage(undefined, "fallback")).toBe("fallback");
   });
 });
