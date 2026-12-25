@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"mithrilTiles.abdulmoiz.net/internal/data"
 	"mithrilTiles.abdulmoiz.net/internal/validator"
@@ -43,7 +44,7 @@ func (app *application) createWordHandler(w http.ResponseWriter, r *http.Request
 
 	word := &data.Word{
 		WordPackID: wordPackID,
-		Text:       input.Text,
+		Text:       strings.TrimSpace(input.Text),
 		Difficulty: input.Difficulty,
 	}
 
@@ -104,7 +105,7 @@ func (app *application) updateWordHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	if input.Text != nil {
-		word.Text = *input.Text
+		word.Text = strings.TrimSpace(*input.Text)
 	}
 	if input.Difficulty != nil {
 		word.Difficulty = *input.Difficulty
@@ -149,6 +150,13 @@ func (app *application) deleteWordHandler(w http.ResponseWriter, r *http.Request
 		switch {
 		case errors.Is(err, data.ErrRecordNotFound):
 			app.notFoundResponse(w, r)
+		case errors.Is(err, data.ErrWordInUse):
+			app.errorResponse(
+				w,
+				r,
+				http.StatusConflict,
+				"this word was used in a game and cannot be deleted; change its text or deactivate the word pack instead",
+			)
 		default:
 			app.serverErrorResponse(w, r, err)
 		}
