@@ -1,6 +1,14 @@
 package realtime
 
-import "github.com/google/uuid"
+import (
+	"encoding/json"
+
+	"github.com/google/uuid"
+)
+
+// maxCanvasStrokes is how much of a drawing is kept for players who join late.
+// Beyond it the oldest strokes are dropped.
+const maxCanvasStrokes = 2000
 
 type DrawStroke struct {
 	ActorID   uuid.UUID `json:"actor_id"`
@@ -12,4 +20,38 @@ type DrawStroke struct {
 	ToY       float64   `json:"to_y"`
 	Color     string    `json:"color"`
 	BrushSize float64   `json:"brush_size"`
+}
+
+// canvasStroke is a stroke without its author, who is the drawer of the round.
+type canvasStroke struct {
+	FromX     float64 `json:"from_x"`
+	FromY     float64 `json:"from_y"`
+	ToX       float64 `json:"to_x"`
+	ToY       float64 `json:"to_y"`
+	Color     string  `json:"color"`
+	BrushSize float64 `json:"brush_size"`
+}
+
+func canvasStateMessage(roundNumber int, strokes []DrawStroke) (string, error) {
+	payload := struct {
+		Type string `json:"type"`
+		Data struct {
+			RoundNumber int            `json:"round_number"`
+			Strokes     []canvasStroke `json:"strokes"`
+		} `json:"data"`
+	}{Type: "canvas_state"}
+	payload.Data.RoundNumber = roundNumber
+	payload.Data.Strokes = make([]canvasStroke, len(strokes))
+	for i, stroke := range strokes {
+		payload.Data.Strokes[i] = canvasStroke{
+			FromX:     stroke.FromX,
+			FromY:     stroke.FromY,
+			ToX:       stroke.ToX,
+			ToY:       stroke.ToY,
+			Color:     stroke.Color,
+			BrushSize: stroke.BrushSize,
+		}
+	}
+	encoded, err := json.Marshal(payload)
+	return string(encoded), err
 }

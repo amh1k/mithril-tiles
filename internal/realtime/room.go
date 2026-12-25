@@ -199,9 +199,7 @@ type Room struct {
 	scores       map[principalScoreKey]int // current round
 	globalScores map[principalScoreKey]PlayerFinalScore
 
-	//draw histroy (optional)
-	// strokesMu sync.Mutex
-	// strokes   []DrawStroke
+	strokes []DrawStroke // drawing of the current round, for late joiners
 
 	// State2
 	players       map[*Player]bool // see seats.go

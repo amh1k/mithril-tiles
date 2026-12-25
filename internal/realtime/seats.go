@@ -72,8 +72,29 @@ func (r *Room) handleJoin(request joinRequest) {
 	if previous == nil {
 		r.handleBroadcast(fmt.Sprintf("*** %s joined the room ***\n", player.Principal.DisplayName()))
 	}
-	r.handleSnapshotRequest()
+	r.mu.Lock()
+	r.broadcastSnapshotLocked()
+	r.sendCatchUpLocked(player)
+	r.mu.Unlock()
 	request.result <- nil
+}
+
+// sendCatchUpLocked gives a player who joins during a round the drawing so far
+// and the word as far as they may know it. It must follow a snapshot, on which
+// clients reset their round state.
+func (r *Room) sendCatchUpLocked(player *Player) {
+	if r.RoundState != RoundStateStarted {
+		return
+	}
+	message, err := canvasStateMessage(r.currentRoundNo, r.strokes)
+	if err == nil {
+		player.send(message)
+	}
+	if samePlayer(player, r.currentDrawer) {
+		r.sendDrawerWordLocked()
+	} else if r.lastHint != "" {
+		player.send(r.lastHint)
+	}
 }
 
 // handleDisconnect reacts to a closed connection. Players who quit leave at

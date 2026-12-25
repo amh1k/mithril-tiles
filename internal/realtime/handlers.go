@@ -236,16 +236,20 @@ func (player *Player) isInactive(timeout time.Duration) bool {
 
 func (r *Room) handleDrawStroke(stroke DrawStroke) {
 	r.mu.Lock()
-	currentDrawer := r.currentDrawer
+	accepted := r.RoundState == RoundStateStarted &&
+		r.currentDrawer != nil &&
+		r.currentDrawer.Principal.ID() == stroke.ActorID
+	if accepted {
+		r.strokes = append(r.strokes, stroke)
+		if len(r.strokes) > maxCanvasStrokes {
+			r.strokes = r.strokes[len(r.strokes)-maxCanvasStrokes:]
+		}
+	}
 	r.mu.Unlock()
 
-	if currentDrawer == nil {
-		return
+	if accepted {
+		r.broadcastStroke(stroke)
 	}
-	if currentDrawer.Principal.ID() != stroke.ActorID {
-		return
-	}
-	r.broadcastStroke(stroke)
 }
 
 func (r *Room) broadcastStroke(stroke DrawStroke) {

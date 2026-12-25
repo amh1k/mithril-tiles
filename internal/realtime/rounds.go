@@ -118,6 +118,7 @@ func (r *Room) beginRound(roundNumber int, drawer data.Principal, participants [
 	r.currentRoundNo = roundNumber
 	r.currentWord = word
 	r.lastHint = ""
+	r.strokes = nil
 	r.roundStartedAt = time.Now()
 	r.RoundState = RoundStateStarted
 
