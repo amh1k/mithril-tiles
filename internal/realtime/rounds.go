@@ -363,20 +363,20 @@ func (r *Room) handleGuess(command SubmitGuessCommand) {
 		player.send("You are the drawer! You cant guess!")
 		return
 	}
-	if !isAnswer(guess, r.currentWord) {
+	// Someone who joined too late to score gets the same answer to every guess,
+	// because any other would confirm the word.
+	_, eligible := r.scores[newPrincipalScoreKey(player.Principal)]
+	if !eligible || !isAnswer(guess, r.currentWord) {
 		player.send("Wrong Guess")
 		return
 	}
 	r.awardGuessLocked(player)
 }
 
+// awardGuessLocked expects a player who takes part in this round.
 func (r *Room) awardGuessLocked(player *Player) {
 	key := newPrincipalScoreKey(player.Principal)
-	score, eligible := r.scores[key]
-	if !eligible {
-		return
-	}
-	if score > 0 {
+	if r.scores[key] > 0 {
 		player.send("You have already guessed brother")
 		return
 	}

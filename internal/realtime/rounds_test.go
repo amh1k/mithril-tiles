@@ -446,7 +446,7 @@ func TestFinalScoresContainOnlyRecordedParticipants(t *testing.T) {
 	lifecycle := &fakeLifecycle{}
 	room := newRunningRoom(t, lifecycle, untimedSettings())
 	host, other, lobbyLeaver, passerby, lateJoiner := guest("Host"), guest("Other"), guest("Leaver"), guest("Passerby"), guest("Late")
-	join(t, room, host)
+	hostPlayer := join(t, room, host)
 	join(t, room, other)
 
 	removeForGood(room, join(t, room, lobbyLeaver))
@@ -463,8 +463,17 @@ func TestFinalScoresContainOnlyRecordedParticipants(t *testing.T) {
 	removeForGood(room, join(t, room, passerby))
 	room.finishRound(1)
 	waitForRound(t, room, totalRounds)
-	join(t, room, lateJoiner)
+	latePlayer := join(t, room, lateJoiner)
+	received(latePlayer)
+	received(hostPlayer)
 	room.guess(t, lateJoiner, "castle") // recorded participants only
+	if got := received(latePlayer); got != "Wrong Guess" {
+		t.Fatalf("a correct guess of a spectator was answered with %q", got)
+	}
+	if strings.Contains(received(hostPlayer), "guess_result") ||
+		room.inspect(func() bool { return room.correctGuesses != 0 || room.scores[newPrincipalScoreKey(lateJoiner)] != 0 }) {
+		t.Fatal("a spectator scored")
+	}
 
 	room.finishRound(totalRounds)
 	waitForState(t, room, GameStateCompleted)
