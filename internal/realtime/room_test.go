@@ -33,6 +33,10 @@ func (s *roundStartLifecycleStub) EndGame(context.Context, GameEndRequest) (*Gam
 	return nil, errors.New("unexpected EndGame call")
 }
 
+func (s *roundStartLifecycleStub) AbandonGame(context.Context, GameAbandonRequest) error {
+	return errors.New("unexpected AbandonGame call")
+}
+
 func TestBroadcast(t *testing.T) {
 	roomTest, err := NewRoomUnitTest("abc")
 	if err != nil {

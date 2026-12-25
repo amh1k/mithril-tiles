@@ -487,6 +487,36 @@ func (s *gameLifecycleService) EndGame(
 	}, nil
 }
 
+func (s *gameLifecycleService) AbandonGame(
+	ctx context.Context,
+	request realtime.GameAbandonRequest,
+) error {
+	tx, err := s.models.BeginTransaction(ctx)
+	if err != nil {
+		return fmt.Errorf("begin game-abandon transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	game, err := s.lockGame(ctx, tx, request.GameID, request.RoomCode)
+	if err != nil {
+		return err
+	}
+	if game.Status != "started" {
+		return nil
+	}
+	endedAt := time.Now()
+	if err := s.models.GameRounds.AbandonActiveForGameWithTx(ctx, tx, game.ID, endedAt); err != nil {
+		return classifyPersistenceError("abandon active round", err)
+	}
+	if err := s.models.Games.AbandonWithTx(ctx, tx, game.ID, endedAt); err != nil {
+		return classifyPersistenceError("abandon game", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit game-abandon transaction: %w", err)
+	}
+	return nil
+}
+
 // lockGame locks the game row, so saves of one game never overlap.
 func (s *gameLifecycleService) lockGame(
 	ctx context.Context,

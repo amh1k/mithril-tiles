@@ -1,0 +1,234 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"mithrilTiles.abdulmoiz.net/internal/data"
+	"mithrilTiles.abdulmoiz.net/internal/realtime"
+)
+
+type lifecycleFixture struct {
+	app     *application
+	service *gameLifecycleService
+	host    data.Principal
+	other   data.Principal
+	late    data.Principal
+	pack    *data.WordPack
+}
+
+func newLifecycleFixture(t *testing.T) *lifecycleFixture {
+	t.Helper()
+	app, server := NewTestApplicationE2E(t)
+	fixture := &lifecycleFixture{app: app, service: newGameLifecycleService(app.models)}
+	for i, principal := range []*data.Principal{&fixture.host, &fixture.other, &fixture.late} {
+		token, err := GetAuthenticatedGuest(server, i+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		guest, err := app.models.GuestSessions.GetForToken(data.ScopeGuest, *token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		*principal = *data.NewGuestPrincipal(guest)
+	}
+	fixture.pack = &data.WordPack{Name: "Lifecycle", Slug: "lifecycle", Description: "Lifecycle tests", IsActive: true}
+	if err := app.models.WordPacks.Insert(fixture.pack); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"castle", "river", "planet"} {
+		word := &data.Word{WordPackID: fixture.pack.ID, Text: text, Difficulty: "easy"}
+		if err := app.models.Words.Insert(word); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return fixture
+}
+
+func (f *lifecycleFixture) startGame(t *testing.T, roomCode string) *data.Game {
+	t.Helper()
+	result, err := f.service.StartGame(context.Background(), realtime.GamePersistenceRequest{
+		RoomCode:        roomCode,
+		WordPackID:      f.pack.ID,
+		Host:            f.host,
+		Participants:    []data.Principal{f.host, f.other},
+		Drawer:          f.host,
+		DurationSeconds: 30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result.Game
+}
+
+func (f *lifecycleFixture) count(t *testing.T, query string, args ...any) int {
+	t.Helper()
+	var count int
+	if err := f.app.models.Games.DB.QueryRow(context.Background(), query, args...).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func (f *lifecycleFixture) endRoundRequest(game *data.Game, round int) realtime.RoundEndRequest {
+	return realtime.RoundEndRequest{
+		GameID:      game.ID,
+		RoomCode:    game.RoomCode,
+		RoundNumber: round,
+		EndedAt:     time.Now(),
+		Scores: []realtime.PlayerRoundScore{
+			{Principal: f.host, Points: 2},
+			{Principal: f.other, Points: 5},
+		},
+	}
+}
+
+func TestGameLifecyclePersistence(t *testing.T) {
+	fixture := newLifecycleFixture(t)
+	ctx := context.Background()
+
+	t.Run("round saves are idempotent, also when concurrent", func(t *testing.T) {
+		game := fixture.startGame(t, "REPEAT01")
+		endRound := fixture.endRoundRequest(game, 1)
+		runTwice(t, func() error { return fixture.service.EndRound(ctx, endRound) })
+		if got := fixture.count(t, `SELECT count(*) FROM round_scores WHERE game_id = $1`, game.ID); got != 2 {
+			t.Fatalf("expected 2 round scores, got %d", got)
+		}
+
+		startRound := realtime.RoundStartRequest{
+			GameID:          game.ID,
+			RoomCode:        game.RoomCode,
+			RoundNumber:     2,
+			Drawer:          fixture.other,
+			Participants:    []data.Principal{fixture.host, fixture.other, fixture.late},
+			DurationSeconds: 30,
+		}
+		words := make(chan string, 2)
+		runTwice(t, func() error {
+			result, err := fixture.service.StartRound(ctx, startRound)
+			if err == nil {
+				words <- result.Word
+			}
+			return err
+		})
+		if first, second := <-words, <-words; first != second {
+			t.Fatalf("repeated round start changed the word from %q to %q", first, second)
+		}
+		if got := fixture.count(t, `SELECT count(*) FROM game_rounds WHERE game_id = $1`, game.ID); got != 2 {
+			t.Fatalf("expected 2 rounds, got %d", got)
+		}
+		if got := fixture.count(t, `SELECT count(*) FROM game_participants WHERE game_id = $1`, game.ID); got != 3 {
+			t.Fatalf("expected 3 participants, got %d", got)
+		}
+
+		// Round 1 cannot be reopened, and ending it again leaves round 2 running.
+		startRound.RoundNumber = 1
+		if _, err := fixture.service.StartRound(ctx, startRound); !errors.Is(err, realtime.ErrSaveNotRetryable) {
+			t.Fatalf("expected a completed round not to restart, got %v", err)
+		}
+		if err := fixture.service.EndRound(ctx, endRound); err != nil {
+			t.Fatal(err)
+		}
+		if got := fixture.count(t, `SELECT count(*) FROM game_rounds WHERE game_id = $1 AND status = 'started'`, game.ID); got != 1 {
+			t.Fatalf("expected round 2 to stay active, got %d active rounds", got)
+		}
+	})
+
+	t.Run("a non-participant does not block the final scores", func(t *testing.T) {
+		game := fixture.startGame(t, "STRAY001")
+		result, err := fixture.service.EndGame(ctx, realtime.GameEndRequest{
+			GameID:   game.ID,
+			RoomCode: game.RoomCode,
+			Scores: []realtime.PlayerFinalScore{
+				{Principal: fixture.late, Points: 50},
+				{Principal: fixture.host, Points: 3},
+				{Principal: fixture.other, Points: 7},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.FinalScores) != 2 {
+			t.Fatalf("expected 2 final scores, got %d", len(result.FinalScores))
+		}
+		winner := result.FinalScores[0]
+		if winner.FinalScore != 7 || winner.FinalRank != 1 || !winner.IsWinner || result.FinalScores[1].FinalRank != 2 {
+			t.Fatalf("unexpected ranking: %+v %+v", winner, result.FinalScores[1])
+		}
+	})
+
+	t.Run("only strangers' scores are refused for good", func(t *testing.T) {
+		game := fixture.startGame(t, "STRAY002")
+		_, err := fixture.service.EndGame(ctx, realtime.GameEndRequest{
+			GameID:   game.ID,
+			RoomCode: game.RoomCode,
+			Scores:   []realtime.PlayerFinalScore{{Principal: fixture.late, Points: 1}},
+		})
+		if !errors.Is(err, realtime.ErrSaveNotRetryable) {
+			t.Fatalf("expected non-retryable error, got %v", err)
+		}
+	})
+
+	t.Run("abandoning closes the game and its active round", func(t *testing.T) {
+		game := fixture.startGame(t, "ABANDON1")
+		request := realtime.GameAbandonRequest{GameID: game.ID, RoomCode: game.RoomCode}
+		runTwice(t, func() error { return fixture.service.AbandonGame(ctx, request) })
+
+		if got := fixture.count(t, `SELECT count(*) FROM games WHERE id = $1 AND status = 'abandoned' AND ended_at IS NOT NULL`, game.ID); got != 1 {
+			t.Fatal("game was not marked abandoned with an end time")
+		}
+		if got := fixture.count(t, `SELECT count(*) FROM game_rounds WHERE game_id = $1 AND status = 'abandoned' AND ended_at IS NOT NULL`, game.ID); got != 1 {
+			t.Fatal("active round was not marked abandoned with an end time")
+		}
+		if err := fixture.service.EndRound(ctx, fixture.endRoundRequest(game, 1)); !errors.Is(err, realtime.ErrSaveNotRetryable) {
+			t.Fatalf("expected ending an abandoned round to be refused, got %v", err)
+		}
+		_, err := fixture.service.StartRound(ctx, realtime.RoundStartRequest{
+			GameID: game.ID, RoomCode: game.RoomCode, RoundNumber: 2,
+			Drawer: fixture.host, Participants: []data.Principal{fixture.host, fixture.other}, DurationSeconds: 30,
+		})
+		if !errors.Is(err, realtime.ErrSaveNotRetryable) {
+			t.Fatalf("expected an abandoned game not to start a round, got %v", err)
+		}
+	})
+
+	t.Run("abandoning leaves a completed game alone", func(t *testing.T) {
+		game := fixture.startGame(t, "ABANDON2")
+		if _, err := fixture.service.EndGame(ctx, realtime.GameEndRequest{
+			GameID: game.ID, RoomCode: game.RoomCode,
+			Scores: []realtime.PlayerFinalScore{{Principal: fixture.host, Points: 1}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := fixture.service.AbandonGame(ctx, realtime.GameAbandonRequest{GameID: game.ID, RoomCode: game.RoomCode}); err != nil {
+			t.Fatal(err)
+		}
+		if got := fixture.count(t, `SELECT count(*) FROM games WHERE id = $1 AND status = 'completed'`, game.ID); got != 1 {
+			t.Fatal("completed game was changed")
+		}
+	})
+
+	t.Run("saves for an unknown game are refused for good", func(t *testing.T) {
+		request := fixture.endRoundRequest(&data.Game{ID: uuid.New(), RoomCode: "MISSING1"}, 1)
+		if err := fixture.service.EndRound(ctx, request); !errors.Is(err, realtime.ErrSaveNotRetryable) {
+			t.Fatalf("expected non-retryable error, got %v", err)
+		}
+	})
+}
+
+// runTwice calls save twice at the same time and expects both calls to succeed.
+func runTwice(t *testing.T, save func() error) {
+	t.Helper()
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { results <- save() }()
+	}
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -42,6 +42,10 @@ func (s *endGameLifecycleStub) EndGame(
 	return s.endGame(ctx, request)
 }
 
+func (s *endGameLifecycleStub) AbandonGame(context.Context, GameAbandonRequest) error {
+	return errors.New("unexpected AbandonGame call")
+}
+
 func TestPersistEndGameUsesFreshContextForRetry(t *testing.T) {
 	var attempts atomic.Int32
 	gameID := uuid.New()

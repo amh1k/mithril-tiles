@@ -91,9 +91,17 @@ type GameEndResult struct {
 	FinalScores []*data.GameFinalScore
 }
 
+type GameAbandonRequest struct {
+	GameID   uuid.UUID
+	RoomCode string
+}
+
 type GameLifecycle interface {
 	StartGame(context.Context, GamePersistenceRequest) (*GamePersistenceResult, error)
 	StartRound(context.Context, RoundStartRequest) (*RoundStartResult, error)
 	EndRound(context.Context, RoundEndRequest) error
 	EndGame(context.Context, GameEndRequest) (*GameEndResult, error)
+	// AbandonGame closes a game that cannot be completed. It does nothing if the
+	// game has already ended.
+	AbandonGame(context.Context, GameAbandonRequest) error
 }
