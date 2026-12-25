@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -158,6 +159,67 @@ func TestStarterPackMigration(t *testing.T) {
 	}
 	if err := migrator.Migrate(10); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTiedRanksMigration(t *testing.T) {
+	app, _ := NewTestApplicationE2E(t)
+	ctx := context.Background()
+	db, migrator, _ := newMigrationDatabase(t, app, "ties")
+	if err := migrator.Migrate(11); err != nil {
+		t.Fatal(err)
+	}
+	// Two games with ranks 1, 1, 3 and 1, 2, 2. Participant IDs rise within a game.
+	if _, err := db.Exec(ctx, `
+		INSERT INTO guest_sessions (id, display_name)
+		SELECT ('00000000-0000-0000-0000-00000000000' || n)::uuid, 'Guest' FROM generate_series(1, 3) AS n;
+
+		BEGIN;
+		INSERT INTO games (id, room_code, host_participant_id, word_pack_id, status, ended_at)
+		SELECT ('10000000-0000-0000-0000-00000000000' || g)::uuid, 'GAME' || g,
+			('20000000-0000-0000-0000-0000000000' || g || '1')::uuid, word_packs.id, 'completed', now()
+		FROM generate_series(1, 2) AS g, word_packs;
+		INSERT INTO game_participants (id, game_id, guest_session_id, display_name_snapshot, participant_type, is_host)
+		SELECT ('20000000-0000-0000-0000-0000000000' || g || n)::uuid, ('10000000-0000-0000-0000-00000000000' || g)::uuid,
+			('00000000-0000-0000-0000-00000000000' || n)::uuid, 'Guest', 'guest', n = 1
+		FROM generate_series(1, 2) AS g, generate_series(1, 3) AS n;
+		COMMIT;
+
+		INSERT INTO game_final_scores (game_id, participant_id, final_score, final_rank)
+		SELECT game_id, id, 0, (ARRAY[[1, 1, 3], [1, 2, 2]])[right(game_id::text, 1)::int][right(id::text, 1)::int]
+		FROM game_participants ORDER BY id DESC`,
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		version uint
+		want    string
+		ties    bool // whether the schema accepts a new tie
+	}{
+		{11, "1,1,3,1,2,2", true},
+		{10, "1,2,3,1,2,3", false},
+		{11, "1,2,3,1,2,3", true},
+	} {
+		if err := migrator.Migrate(step.version); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+			t.Fatal(err)
+		}
+		var ranks string
+		if err := db.QueryRow(ctx, `SELECT string_agg(final_rank::text, ',' ORDER BY participant_id) FROM game_final_scores`).Scan(&ranks); err != nil {
+			t.Fatal(err)
+		}
+		if ranks != step.want {
+			t.Fatalf("version %d: got ranks %s, want %s", step.version, ranks, step.want)
+		}
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE game_final_scores SET final_rank = 1`); (err == nil) != step.ties {
+			t.Fatalf("version %d: unexpected result for a tie: %v", step.version, err)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

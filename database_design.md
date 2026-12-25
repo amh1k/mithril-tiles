@@ -2,7 +2,7 @@
 
 PostgreSQL stores durable identities, game content, secure connection credentials, bot profiles, and completed game outcomes. The live game loop remains in the Go server's in-memory room actors; raw strokes, chat messages, temporary guesses, and timers are intentionally not persisted.
 
-The schema is defined by the migrations in [`migrations/`](migrations). This document describes the database as it exists after migration `000010`. The diagram source is [`docs/images/database-erd.dot`](docs/images/database-erd.dot).
+The schema is defined by the migrations in [`migrations/`](migrations). This document describes the database as it exists after migration `000011`. The diagram source is [`docs/images/database-erd.dot`](docs/images/database-erd.dot).
 
 ## Entity Overview
 
@@ -91,7 +91,7 @@ The same score reason can be recorded once per participant per round.
 
 ### `game_final_scores`
 
-Final standings for a completed game. Each row stores a participant's final score, unique rank within the game, winner flag, and creation time. A composite foreign key guarantees that the participant belongs to the game.
+Final standings for a completed game. Each row stores a participant's final score, rank, winner flag, and creation time. Players with equal points share a rank, and the ranks after a tie are skipped (1, 1, 3). Everybody with the most points is a winner, unless nobody scored. A composite foreign key guarantees that the participant belongs to the game.
 
 ## Integrity and Deletion Rules
 
