@@ -48,6 +48,7 @@ function renderRoomShell({
   gameEndedAt = null,
   guessResults = [],
   hasReceivedSnapshot,
+  leave = vi.fn(),
   messages = [],
   participantPrincipalResponses = [],
   reconnect = vi.fn(),
@@ -79,6 +80,7 @@ function renderRoomShell({
     };
   }>;
   hasReceivedSnapshot?: boolean;
+  leave?: () => void;
   messages?: Array<{ id: number; text: string }>;
   participantPrincipalResponses?: unknown[];
   reconnect?: () => void;
@@ -105,6 +107,7 @@ function renderRoomShell({
     guessResults,
     guesserWord: null,
     hasReceivedSnapshot,
+    leave,
     messages,
     reconnect,
     retryAttempt: 0,
@@ -493,12 +496,18 @@ describe("RoomShell", () => {
       roomSnapshot: activeRoundSnapshot({ drawerId: playerTwoId }),
     });
 
-    expect(await screen.findByText("No final scores yet")).toBeInTheDocument();
+    expect(await screen.findByText("No final scores")).toBeInTheDocument();
   });
 
-  it("trusts an abandoned snapshot over the old text message", async () => {
+  it.each([
+    ["the old text message", { gameEndedAt: 1 }],
+    [
+      "a refused reconnect",
+      { failureReason: "room_unavailable", status: "failed" },
+    ],
+  ] as const)("trusts an abandoned snapshot over %s", async (_name, signs) => {
     renderRoomShell({
-      gameEndedAt: 1,
+      ...signs,
       roomSnapshot: {
         ...activeRoundSnapshot({ drawerId: playerTwoId }),
         game_state: "abandoned",
@@ -513,6 +522,29 @@ describe("RoomShell", () => {
       expect.stringContaining("final-scores"),
       expect.anything(),
     );
+  });
+
+  it("gives up the seat through the links of the end screen", async () => {
+    const user = userEvent.setup();
+    const leave = vi.fn();
+    // jsdom cannot follow links.
+    const stay = (event: Event) => event.preventDefault();
+    window.addEventListener("click", stay);
+    renderRoomShell({
+      leave,
+      roomSnapshot: {
+        ...activeRoundSnapshot({ drawerId: playerTwoId }),
+        game_state: "abandoned",
+        round_state: "idle",
+      },
+    });
+
+    await user.click(
+      await screen.findByRole("link", { name: "Choose another room" }),
+    );
+    window.removeEventListener("click", stay);
+
+    expect(leave).toHaveBeenCalledOnce();
   });
 
   it("shows a running game to a host whose word pack is no longer offered", async () => {

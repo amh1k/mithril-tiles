@@ -62,7 +62,7 @@ export function GameEndOverlay({
           icon={Trophy}
           title="Game over"
         >
-          Final scores could not be loaded yet. They may still be saving.
+          The final scores could not be loaded.
         </EndMessage>
       ) : (
         <EndMessage icon={Trophy} isWaiting title="Game over">

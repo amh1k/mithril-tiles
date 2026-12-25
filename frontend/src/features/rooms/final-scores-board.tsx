@@ -48,18 +48,20 @@ export function FinalScoresBoard({
           Game over
         </Dialog.Title>
         <p className="relative mt-2 text-sm text-[#5b4329]">
-          {winner === undefined
-            ? "Final rankings are ready."
-            : `${finalScoreDisplayName(winner)} takes the crown.`}
+          {sortedScores.length === 0
+            ? "This game has ended."
+            : winner === undefined
+              ? "Final rankings are ready."
+              : `${finalScoreDisplayName(winner)} takes the crown.`}
         </p>
       </div>
 
       <div className="min-h-0 space-y-5 overflow-y-auto p-4 sm:p-6">
         {sortedScores.length === 0 ? (
           <div className="rounded-2xl border border-dashed p-8 text-center">
-            <p className="font-medium">No final scores yet</p>
+            <p className="font-medium">No final scores</p>
             <p className="mt-1 text-sm text-[#644a2d]">
-              None were found for this game. They may still be saving.
+              No final scores were saved for this game.
             </p>
             <Button
               className="mt-4"
