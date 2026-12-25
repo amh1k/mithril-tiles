@@ -4,19 +4,17 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
-import { LoaderCircle } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  authSessionQueryKey,
-  AuthRequestError,
-  login,
-} from "./api-client";
+import { SealButton } from "@/components/ui/seal-button";
+import { TextField } from "@/components/ui/text-field";
+import type { RoomCode } from "@/features/rooms/room-code";
+import { authSessionQueryKey, login } from "./api-client";
+import { showAuthError } from "./auth-errors";
+import { entryPath } from "./room-return";
 import { loginRequestSchema, type LoginRequest } from "./schemas";
 
-export function LoginForm() {
+/** `roomCode` is the room the player was invited to. */
+export function LoginForm({ roomCode = null }: { roomCode?: RoomCode | null }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const {
@@ -26,113 +24,45 @@ export function LoginForm() {
     setError,
   } = useForm<LoginRequest>({
     resolver: zodResolver(loginRequestSchema),
-    defaultValues: {
-      email: "",
-      password: "",
-    },
+    defaultValues: { email: "", password: "" },
   });
 
   const onSubmit = handleSubmit(async (values) => {
     try {
       const principal = await login(values);
       queryClient.setQueryData(authSessionQueryKey, principal);
-      router.replace("/play");
+      router.replace(entryPath(roomCode));
     } catch (error) {
-      if (error instanceof AuthRequestError) {
-        const emailError = error.detail.fieldErrors?.email;
-        const passwordError = error.detail.fieldErrors?.password;
-
-        if (emailError) {
-          setError("email", {
-            type: "server",
-            message: emailError,
-          });
-        }
-
-        if (passwordError) {
-          setError("password", {
-            type: "server",
-            message: passwordError,
-          });
-        }
-
-        setError("root.server", {
-          type: "server",
-          message: error.detail.message,
-        });
-        return;
-      }
-
-      setError("root.server", {
-        type: "server",
-        message: "Unable to connect to the authentication service.",
-      });
+      showAuthError(error, ["email", "password"], setError);
     }
   });
 
   return (
-    <form className="panel-enter space-y-5" onSubmit={onSubmit} noValidate>
-      <div className="space-y-2">
-        <Label htmlFor="email">Email</Label>
-        <Input
-          id="email"
-          type="email"
-          autoComplete="email"
-          className="h-11"
-          aria-describedby={errors.email ? "email-error" : undefined}
-          aria-invalid={errors.email ? true : undefined}
-          disabled={isSubmitting}
-          {...register("email")}
-        />
-        {errors.email && (
-          <p
-            id="email-error"
-            className="field-error-enter text-sm text-destructive"
-            role="alert"
-          >
-            {errors.email.message}
-          </p>
-        )}
-      </div>
-
-      <div className="space-y-2">
-        <Label htmlFor="password">Password</Label>
-        <Input
-          id="password"
-          type="password"
-          autoComplete="current-password"
-          className="h-11"
-          aria-describedby={errors.password ? "password-error" : undefined}
-          aria-invalid={errors.password ? true : undefined}
-          disabled={isSubmitting}
-          {...register("password")}
-        />
-        {errors.password && (
-          <p
-            id="password-error"
-            className="field-error-enter text-sm text-destructive"
-            role="alert"
-          >
-            {errors.password.message}
-          </p>
-        )}
-      </div>
-
+    <form className="stack" noValidate onSubmit={onSubmit}>
+      <TextField
+        autoComplete="email"
+        error={errors.email?.message}
+        label="Email"
+        readOnly={isSubmitting}
+        type="email"
+        {...register("email")}
+      />
+      <TextField
+        autoComplete="current-password"
+        error={errors.password?.message}
+        label="Password"
+        readOnly={isSubmitting}
+        type="password"
+        {...register("password")}
+      />
       {errors.root?.server && (
-        <p className="form-error-enter text-sm text-destructive" role="alert">
+        <p className="field__error" role="alert">
           {errors.root.server.message}
         </p>
       )}
-
-      <Button
-        className="h-11 w-full transition-transform active:translate-y-px"
-        disabled={isSubmitting}
-        aria-busy={isSubmitting}
-        type="submit"
-      >
-        {isSubmitting && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
+      <SealButton pending={isSubmitting} type="submit">
         {isSubmitting ? "Signing in…" : "Sign in"}
-      </Button>
+      </SealButton>
     </form>
   );
 }

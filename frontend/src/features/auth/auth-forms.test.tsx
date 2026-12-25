@@ -3,8 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { authSessionQueryKey } from "@/features/auth/api-client";
+import { roomCodeInputSchema } from "@/features/rooms/room-code";
 import { renderWithQueryClient } from "@/test/render-with-query-client";
-import { GuestForm } from "./guest-form";
 import { LoginForm } from "./login-form";
 import { RegisterForm } from "./register-form";
 const router = vi.hoisted(() => ({
@@ -29,30 +29,26 @@ describe("authentication forms", () => {
     vi.unstubAllGlobals();
   });
 
-  it("creates a guest session and updates the shared session cache", async () => {
+  it("returns to the room of the invitation after signing in", async () => {
     const user = userEvent.setup();
     const principal = {
-      type: "guest" as const,
+      type: "user" as const,
       id: "1a34b2da-1280-4f70-aeca-08c8f34426c6",
-      display_name: "Guest One",
+      display_name: "Player One",
+      handle: "player-one",
     };
-    fetchMock.mockResolvedValue(Response.json({ principal }, { status: 201 }));
-    const { queryClient } = renderWithQueryClient(<GuestForm />);
+    fetchMock.mockResolvedValue(Response.json({ principal }));
+    const { queryClient } = renderWithQueryClient(
+      <LoginForm roomCode={roomCodeInputSchema.parse("ABC123")} />,
+    );
 
-    await user.type(screen.getByLabelText("Display name"), "Guest One");
-    await user.click(screen.getByRole("button", { name: "Continue as guest" }));
+    await user.type(screen.getByLabelText("Email"), "player@example.com");
+    await user.type(screen.getByLabelText("Password"), "password-one{Enter}");
 
     await waitFor(() => {
-      expect(router.replace).toHaveBeenCalledWith("/play");
+      expect(router.replace).toHaveBeenCalledWith("/room/ABC123");
     });
     expect(queryClient.getQueryData(authSessionQueryKey)).toEqual(principal);
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/auth/guest",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ display_name: "Guest One" }),
-      }),
-    );
   });
 
   it("shows invalid login credentials returned by the BFF", async () => {
@@ -112,7 +108,7 @@ describe("authentication forms", () => {
     });
     await user.click(screen.getByRole("button", { name: "Create account" }));
     await waitFor(() => {
-      expect(router.replace).toHaveBeenCalledWith("/play");
+      expect(router.replace).toHaveBeenCalledWith("/");
     });
     expect(queryClient.getQueryData(authSessionQueryKey)).toEqual(principal);
 
