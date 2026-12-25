@@ -199,3 +199,87 @@ func TestLogin(t *testing.T) {
 		}
 	})
 }
+
+func TestUpdateAccount(t *testing.T) {
+	app, server := NewTestApplicationE2E(t)
+	const update = "/v1/users/update"
+	created := call(t, server.URL, http.MethodPost, "/v1/users/register", "", registration("alice", "alice@example.com"), http.StatusCreated)
+	token := created.Token.Plaintext
+	userID := created.User.ID
+
+	t.Run("email and password need the current password", func(t *testing.T) {
+		for _, body := range []map[string]string{
+			{"email": "new@example.com"},
+			{"email": "new@example.com", "current_password": "wrong password"},
+			{"password": "another password"},
+			{"password": "another password", "current_password": "wrong password"},
+		} {
+			call(t, server.URL, http.MethodPatch, update, token, body, http.StatusUnprocessableEntity)
+		}
+		call(t, server.URL, http.MethodPatch, update, token, map[string]string{
+			"email": "New@example.com", "current_password": testPassword,
+		}, http.StatusOK)
+		got := call(t, server.URL, http.MethodPatch, update, token, map[string]string{
+			"email": "new@example.com", "display_name": "Renamed",
+		}, http.StatusOK)
+		if got.User.Email != "new@example.com" || got.User.DisplayName != "Renamed" || got.Token.Plaintext != "" {
+			t.Fatalf("unexpected response %+v", got)
+		}
+	})
+
+	t.Run("older values do not block other changes", func(t *testing.T) {
+		execSQL(t, app, `UPDATE users SET handle = 'old handle!', display_name = 'system' WHERE id = $1`, userID)
+		call(t, server.URL, http.MethodPatch, update, token, map[string]string{
+			"handle": "old handle!", "display_name": "system", "avatar_url": "https://example.com/a.png",
+		}, http.StatusOK)
+		call(t, server.URL, http.MethodPatch, update, token, map[string]string{"handle": "new handle!"}, http.StatusUnprocessableEntity)
+		call(t, server.URL, http.MethodPatch, update, token, map[string]string{"avatar_url": "javascript:alert(1)"}, http.StatusUnprocessableEntity)
+	})
+
+	t.Run("columns are independent", func(t *testing.T) {
+		before, err := app.models.Users.Get(userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := app.models.Users.UpdateAvatar(context.Background(), userID, "https://example.com/b.png"); err != nil {
+			t.Fatal(err)
+		}
+		name := "Second Name"
+		after, _, err := app.models.Users.Update(userID, data.UserChanges{DisplayName: &name}, nil, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.AvatarURL != "https://example.com/b.png" || after.Handle != before.Handle ||
+			string(after.Password.Hash) != string(before.Password.Hash) {
+			t.Fatalf("an unrelated column changed: %+v", after)
+		}
+		stale := data.Password{Hash: []byte("an older hash")}
+		if _, _, err := app.models.Users.Update(userID, data.UserChanges{DisplayName: &name}, &stale, time.Hour); !errors.Is(err, data.ErrEditConflict) {
+			t.Fatalf("expected an edit conflict, got %v", err)
+		}
+	})
+
+	t.Run("a new password signs out everywhere else", func(t *testing.T) {
+		other := call(t, server.URL, http.MethodPost, "/v1/users/login", "", credentials("new@example.com", testPassword), http.StatusCreated)
+		user, err := app.models.Users.Get(userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket, err := app.models.WebSocketTickets.Issue(context.Background(), data.NewUserPrincipal(user), "ROOM1", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		changed := call(t, server.URL, http.MethodPatch, update, token, map[string]string{
+			"password": "another password", "current_password": testPassword,
+		}, http.StatusOK)
+		call(t, server.URL, http.MethodGet, "/v1/session", token, nil, http.StatusUnauthorized)
+		call(t, server.URL, http.MethodGet, "/v1/session", other.Token.Plaintext, nil, http.StatusUnauthorized)
+		call(t, server.URL, http.MethodGet, "/v1/session", changed.Token.Plaintext, nil, http.StatusOK)
+		if _, err := app.models.WebSocketTickets.Consume(context.Background(), ticket.Plaintext, "ROOM1"); !errors.Is(err, data.ErrRecordNotFound) {
+			t.Fatalf("expected the ticket to be revoked, got %v", err)
+		}
+		call(t, server.URL, http.MethodPost, "/v1/users/login", "", credentials("new@example.com", testPassword), http.StatusUnauthorized)
+		call(t, server.URL, http.MethodPost, "/v1/users/login", "", credentials("new@example.com", "another password"), http.StatusCreated)
+	})
+}

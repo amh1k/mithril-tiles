@@ -179,11 +179,12 @@ func (app *application) updateUserHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var input struct {
-		DisplayName *string `json:"display_name"`
-		Handle      *string `json:"handle"`
-		Email       *string `json:"email"`
-		Password    *string `json:"password"`
-		AvatarURL   *string `json:"avatar_url"`
+		DisplayName     *string `json:"display_name"`
+		Handle          *string `json:"handle"`
+		Email           *string `json:"email"`
+		Password        *string `json:"password"`
+		AvatarURL       *string `json:"avatar_url"`
+		CurrentPassword string  `json:"current_password"`
 	}
 	err = app.readJSON(w, r, &input)
 	if err != nil {
@@ -194,24 +195,26 @@ func (app *application) updateUserHandler(w http.ResponseWriter, r *http.Request
 	// Validate only what changes: older accounts may hold values that the
 	// current rules refuse.
 	v := validator.New()
-	if input.DisplayName != nil {
+	var changes data.UserChanges
+	if input.DisplayName != nil && *input.DisplayName != user.DisplayName {
 		displayName := strings.TrimSpace(*input.DisplayName)
-		if displayName != user.DisplayName {
-			data.ValidateDisplayName(v, displayName)
-			user.DisplayName = displayName
-		}
+		data.ValidateDisplayName(v, displayName)
+		changes.DisplayName = &displayName
 	}
 	if input.Handle != nil && *input.Handle != user.Handle {
-		user.Handle = strings.TrimSpace(*input.Handle)
-		data.Validatehandle(v, user.Handle)
+		handle := strings.TrimSpace(*input.Handle)
+		data.Validatehandle(v, handle)
+		changes.Handle = &handle
 	}
 	if input.Email != nil && *input.Email != user.Email {
-		user.Email = data.NormalizeEmail(*input.Email)
-		data.ValidateEmail(v, user.Email)
+		email := data.NormalizeEmail(*input.Email)
+		data.ValidateEmail(v, email)
+		changes.Email = &email
 	}
 	if input.AvatarURL != nil && *input.AvatarURL != user.AvatarURL {
-		user.AvatarURL = strings.TrimSpace(*input.AvatarURL)
-		data.ValidateAvatarURL(v, user.AvatarURL)
+		avatarURL := strings.TrimSpace(*input.AvatarURL)
+		data.ValidateAvatarURL(v, avatarURL)
+		changes.AvatarURL = &avatarURL
 	}
 	if input.Password != nil {
 		data.ValidatePasswordPlaintext(v, *input.Password)
@@ -221,15 +224,23 @@ func (app *application) updateUserHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	var checkedPassword *data.Password
+	if changes.Email != nil || input.Password != nil {
+		if !app.checkCurrentPassword(w, r, user, input.CurrentPassword) {
+			return
+		}
+		checkedPassword = &user.Password
+	}
 	if input.Password != nil {
-		err = user.Password.Set(*input.Password)
+		changes.Password = &data.Password{}
+		err = changes.Password.Set(*input.Password)
 		if err != nil {
 			app.serverErrorResponse(w, r, err)
 			return
 		}
 	}
 
-	err = app.models.Users.Update(user)
+	updated, token, err := app.models.Users.Update(user.ID, changes, checkedPassword, sessionTTL)
 	if err != nil {
 		switch {
 		case errors.Is(err, data.ErrDuplicateEmail):
@@ -238,16 +249,57 @@ func (app *application) updateUserHandler(w http.ResponseWriter, r *http.Request
 		case errors.Is(err, data.ErrDuplicateHandle):
 			v.AddError("handle", "a user with this handle already exists")
 			app.failedValidationResponse(w, r, v.Errors)
+		case errors.Is(err, data.ErrEditConflict):
+			app.accountChangedResponse(w, r)
+		case errors.Is(err, data.ErrRecordNotFound):
+			app.notFoundResponse(w, r)
 		default:
 			app.serverErrorResponse(w, r, err)
 		}
 		return
 	}
 
-	err = app.writeJSON(w, http.StatusOK, envelope{"user": user}, nil)
+	response := envelope{"user": updated}
+	if token != nil {
+		// The old token was revoked together with all others.
+		response["authentication_token"] = token
+	}
+	err = app.writeJSON(w, http.StatusOK, response, nil)
 	if err != nil {
 		app.serverErrorResponse(w, r, err)
 	}
+}
+
+// checkCurrentPassword protects changes that a stolen token alone must not be
+// able to make. It writes the response when the check fails.
+func (app *application) checkCurrentPassword(
+	w http.ResponseWriter,
+	r *http.Request,
+	user *data.User,
+	currentPassword string,
+) bool {
+	v := validator.New()
+	v.Check(currentPassword != "", "current_password", "must be provided")
+	if !v.Valid() {
+		app.failedValidationResponse(w, r, v.Errors)
+		return false
+	}
+	attemptKey := passwordAttemptKey("confirm", user.ID.String())
+	if !app.allowPasswordAttempt(w, r, attemptKey) {
+		return false
+	}
+	match, err := user.Password.Matches(currentPassword)
+	if err != nil {
+		app.serverErrorResponse(w, r, err)
+		return false
+	}
+	if !match {
+		v.AddError("current_password", "is incorrect")
+		app.failedValidationResponse(w, r, v.Errors)
+		return false
+	}
+	app.passwordLimiter.reset(attemptKey)
+	return true
 }
 
 func (app *application) uploadAvatarHandler(w http.ResponseWriter, r *http.Request) {

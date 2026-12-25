@@ -343,55 +343,119 @@ func (m UserModel) Get(id uuid.UUID) (*User, error) {
 	return scanUser(m.DB.QueryRow(ctx, query, id))
 }
 
-func (m UserModel) Update(user *User) error {
-	query := `
-	UPDATE users
-	SET display_name = $1,
-		handle = $2,
-		email = $3,
-		password = $4,
-		avatar_url = $5,
-		updated_at = now()
-	WHERE id = $6
-	RETURNING updated_at`
+// UserChanges holds the new values of a profile. Nil fields stay unchanged.
+type UserChanges struct {
+	DisplayName *string
+	Handle      *string
+	Email       *string
+	AvatarURL   *string
+	Password    *Password
+}
 
-	args := []any{
-		user.DisplayName,
-		user.Handle,
-		user.Email,
-		user.Password.Hash,
-		user.AvatarURL,
-		user.ID,
+// Update writes only the changed columns, so overlapping updates cannot undo
+// each other. With a non-nil checkedPassword it returns ErrEditConflict if the
+// password is no longer the one that was checked.
+//
+// A new password signs the user out everywhere. The returned token, which is
+// nil otherwise, keeps the caller signed in.
+func (m UserModel) Update(
+	id uuid.UUID,
+	changes UserChanges,
+	checkedPassword *Password,
+	tokenTTL time.Duration,
+) (*User, *Token, error) {
+	var newHash, checkedHash []byte
+	var token *Token
+	if checkedPassword != nil {
+		checkedHash = checkedPassword.Hash
+	}
+	if changes.Password != nil {
+		newHash = changes.Password.Hash
+		var err error
+		token, err = generateToken(tokenTTL, ScopeAuthentication)
+		if err != nil {
+			return nil, nil, err
+		}
+		token.UserID = &id
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-
-	return pgx.BeginFunc(ctx, m.DB, func(tx pgx.Tx) error {
-		if err := claimIdentity(ctx, tx, user.ID, &user.Email, &user.Handle); err != nil {
+	var user *User
+	err := pgx.BeginFunc(ctx, m.DB, func(tx pgx.Tx) error {
+		if err := claimIdentity(ctx, tx, id, changes.Email, changes.Handle); err != nil {
 			return err
 		}
-		err := tx.QueryRow(ctx, query, args...).Scan(&user.UpdatedAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrRecordNotFound
+		var err error
+		user, err = scanUser(tx.QueryRow(
+			ctx,
+			`UPDATE users
+			SET display_name = COALESCE($2, display_name),
+				handle = COALESCE($3, handle),
+				email = COALESCE($4, email),
+				avatar_url = COALESCE($5, avatar_url),
+				password = COALESCE($6, password),
+				updated_at = now()
+			WHERE id = $1
+				AND account_status = 'active'
+				AND password = COALESCE($7, password)
+			RETURNING `+userColumns,
+			id,
+			changes.DisplayName,
+			changes.Handle,
+			changes.Email,
+			changes.AvatarURL,
+			newHash,
+			checkedHash,
+		))
+		if errors.Is(err, ErrRecordNotFound) && checkedPassword != nil {
+			return ErrEditConflict
 		}
-		return mapUserError(err)
+		if err != nil {
+			return mapUserError(err)
+		}
+		if token == nil {
+			return nil
+		}
+		if err := revokeUserAccess(ctx, tx, id); err != nil {
+			return err
+		}
+		return insertToken(ctx, tx, token)
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return user, token, nil
+}
+
+// revokeUserAccess removes everything the user could sign in with, except the
+// password.
+func revokeUserAccess(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM tokens WHERE user_id = $1`, id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM websocket_tickets WHERE user_id = $1`, id)
+	return err
 }
 
 func (m UserModel) UpdateAvatar(ctx context.Context, id uuid.UUID, avatarURL string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	user, err := m.Get(id)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	result, err := m.DB.Exec(
+		ctx,
+		`UPDATE users
+		SET avatar_url = $2, updated_at = now()
+		WHERE id = $1 AND account_status = 'active'`,
+		id,
+		avatarURL,
+	)
 	if err != nil {
 		return err
 	}
-	user.AvatarURL = avatarURL
-	if err := ctx.Err(); err != nil {
-		return err
+	if result.RowsAffected() == 0 {
+		return ErrRecordNotFound
 	}
-	return m.Update(user)
+	return nil
 }
 
 func (m UserModel) GetForToken(tokenScope, tokenPlaintext string) (*User, error) {
