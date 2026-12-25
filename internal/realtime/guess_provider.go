@@ -54,7 +54,11 @@ func (DeterministicGuessProvider) Guess(ctx context.Context, input GuessInput) (
 // Google answers requests for the retired gemini-2.5-flash with this model.
 const defaultGeminiGuessModel = "gemini-3.5-flash-lite"
 const defaultGrokGuessModel = "grok-4.3"
-const defaultGroqGuessModel = "llama-3.3-70b-versatile"
+
+// defaultGroqModel is Groq's replacement for llama-3.3-70b-versatile, which it
+// shut down in August 2026.
+const defaultGroqModel = "openai/gpt-oss-120b"
+
 const defaultGroqGuessTimeout = 10 * time.Second
 
 type GeminiGuessProvider struct {
@@ -189,6 +193,8 @@ type grokChatCompletionRequest struct {
 	Temperature    float64             `json:"temperature"`
 	MaxTokens      int                 `json:"max_tokens"`
 	ResponseFormat *grokResponseFormat `json:"response_format,omitempty"`
+	// ReasoningEffort is refused by models that do not support it.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 type grokChatMessage struct {
@@ -265,12 +271,23 @@ func (p GroqGuessProvider) Guess(ctx context.Context, input GuessInput) (string,
 		Messages:    []grokChatMessage{{Role: "user", Content: geminiGuessPrompt(input)}},
 		Temperature: 0.2,
 		MaxTokens:   maxGuessOutputTokens,
+
+		ReasoningEffort: groqReasoningEffort(p.model()),
 	}
 	var result grokChatCompletionResponse
 	if err := postToProvider(ctx, p.client(), "Groq guess", p.baseURL()+"/chat/completions", bearerHeader(p.APIKey), payload, &result); err != nil {
 		return "", err
 	}
 	return result.text("Groq guess")
+}
+
+// groqReasoningEffort leaves the time and the output limit to the answer. Groq
+// supports the setting for the GPT-OSS models only.
+func groqReasoningEffort(model string) string {
+	if strings.HasPrefix(model, "openai/gpt-oss-") {
+		return "low"
+	}
+	return ""
 }
 
 func (p GroqGuessProvider) baseURL() string {
@@ -291,7 +308,7 @@ func (p GroqGuessProvider) model() string {
 	if p.Model != "" {
 		return p.Model
 	}
-	return defaultGroqGuessModel
+	return defaultGroqModel
 }
 
 func (p GroqGuessProvider) timeout() time.Duration {

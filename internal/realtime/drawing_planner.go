@@ -41,7 +41,6 @@ func (TemplateDrawingProvider) Plan(ctx context.Context, input DrawingInput) ([]
 
 const defaultGeminiDrawingModel = defaultGeminiGuessModel
 const defaultGrokDrawingModel = "grok-4.3"
-const defaultGroqDrawingModel = "llama-3.3-70b-versatile"
 const defaultGroqDrawingTimeout = 15 * time.Second
 
 type GeminiDrawingProvider struct {
@@ -239,6 +238,8 @@ func (p GroqDrawingProvider) Plan(ctx context.Context, input DrawingInput) ([]Dr
 		Messages:    []grokChatMessage{{Role: "user", Content: groqDrawingPrompt(input)}},
 		Temperature: 0.4,
 		MaxTokens:   maxDrawingOutputTokens,
+
+		ReasoningEffort: groqReasoningEffort(p.model()),
 	}
 	var result grokChatCompletionResponse
 	if err := postToProvider(ctx, p.client(), "Groq drawing", p.baseURL()+"/chat/completions", bearerHeader(p.APIKey), payload, &result); err != nil {
@@ -283,7 +284,7 @@ func (p GroqDrawingProvider) model() string {
 	if p.Model != "" {
 		return p.Model
 	}
-	return defaultGroqDrawingModel
+	return defaultGroqModel
 }
 
 func (p GroqDrawingProvider) timeout() time.Duration {

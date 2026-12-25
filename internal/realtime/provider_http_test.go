@@ -2,6 +2,7 @@ package realtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -123,6 +124,35 @@ func TestGeminiLeavesRoomForTheAnswer(t *testing.T) {
 	for _, want := range []string{`"thinkingConfig":{"thinkingLevel":"minimal"}`, `"maxOutputTokens":1024`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("request lacks %s: %s", want, body)
+		}
+	}
+}
+
+func TestGroqReasonsBrieflyWhereSupported(t *testing.T) {
+	for model, want := range map[string]any{"": "low", "openai/gpt-oss-20b": "low", "another-model": nil} {
+		var requests []map[string]any
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var request map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+			}
+			requests = append(requests, request)
+			w.WriteHeader(http.StatusTeapot)
+		}))
+		_, _ = GroqGuessProvider{APIKey: testAPIKey, BaseURL: server.URL, Model: model}.Guess(t.Context(), GuessInput{MaskedWord: "____"})
+		_, _ = GroqDrawingProvider{APIKey: testAPIKey, BaseURL: server.URL, Model: model}.Plan(t.Context(), DrawingInput{})
+		server.Close()
+
+		if len(requests) != 2 {
+			t.Fatalf("model %q: got %d requests, want 2", model, len(requests))
+		}
+		for _, request := range requests {
+			if request["reasoning_effort"] != want {
+				t.Errorf("model %q: got reasoning effort %v, want %v", model, request["reasoning_effort"], want)
+			}
+			if model == "" && request["model"] != defaultGroqModel {
+				t.Errorf("got default model %v", request["model"])
+			}
 		}
 	}
 }
