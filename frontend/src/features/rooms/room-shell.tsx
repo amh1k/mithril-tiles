@@ -120,8 +120,7 @@ function Room({ principal, roomCode }: RoomShellProps) {
     wordPack !== null &&
     startGameStatus === "idle" &&
     socket.status === "connected";
-  const isCurrentPlayerDrawer =
-    roomSnapshot.drawerName === principal.display_name;
+  const isCurrentPlayerDrawer = roomSnapshot.drawerId === principal.id;
   const guesserWord =
     roomSnapshot.phase === "active_round" &&
     socket.guesserWord != null &&

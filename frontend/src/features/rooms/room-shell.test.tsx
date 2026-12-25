@@ -615,6 +615,20 @@ describe("RoomShell", () => {
     );
   });
 
+  it("tells players with the same name apart by their id", async () => {
+    const snapshot = activeRoundSnapshot({ drawerId: playerTwoId });
+    snapshot.players[1].display_name = principal.display_name;
+    renderRoomShell({ roomSnapshot: snapshot });
+
+    expect(
+      await screen.findByText(`Watching ${principal.display_name}`),
+    ).toBeInTheDocument();
+    expect(drawingCanvasMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ disabled: true, onStroke: undefined }),
+      undefined,
+    );
+  });
+
   it("connects canvas strokes to the room socket for the drawer", async () => {
     const sendDrawStroke = vi.fn();
     renderRoomShell({

@@ -16,6 +16,7 @@ describe("createPlaceholderRoomSnapshot", () => {
 
     expect(createPlaceholderRoomSnapshot(principal)).toEqual({
       canStartGame: false,
+      drawerId: null,
       drawerName: null,
       gameId: null,
       modeLabel: "Free draw",
@@ -24,10 +25,12 @@ describe("createPlaceholderRoomSnapshot", () => {
         {
           displayName: "Player One",
           id: "550e8400-e29b-41d4-a716-446655440000",
+          isConnected: true,
           isDrawer: false,
           isHost: true,
           principalType: "guest",
           score: 0,
+          totalScore: null,
       },
     ],
     roundEndsAt: null,
@@ -54,6 +57,7 @@ describe("realtimeSnapshotToRoomSnapshot", () => {
               type: "user",
               display_name: "Aragorn",
               score: 3,
+              total_score: 12,
               is_connected: true,
             },
             {
@@ -61,7 +65,7 @@ describe("realtimeSnapshotToRoomSnapshot", () => {
               type: "guest",
               display_name: "Gimli",
               score: 1,
-              is_connected: true,
+              is_connected: false,
             },
           ],
           game: {
@@ -82,6 +86,7 @@ describe("realtimeSnapshotToRoomSnapshot", () => {
       ),
     ).toEqual({
       canStartGame: false,
+      drawerId: "550e8400-e29b-41d4-a716-446655440001",
       drawerName: "Gimli",
       gameId: "550e8400-e29b-41d4-a716-446655440002",
       modeLabel: "Drawing",
@@ -90,18 +95,22 @@ describe("realtimeSnapshotToRoomSnapshot", () => {
         {
           displayName: "Aragorn",
           id: "550e8400-e29b-41d4-a716-446655440000",
+          isConnected: true,
           isDrawer: false,
           isHost: true,
           principalType: "user",
           score: 3,
+          totalScore: 12,
         },
         {
           displayName: "Gimli",
           id: "550e8400-e29b-41d4-a716-446655440001",
+          isConnected: false,
           isDrawer: true,
           isHost: false,
           principalType: "guest",
           score: 1,
+          totalScore: null,
         },
       ],
       roundEndsAt: "2026-07-09T10:00:20Z",

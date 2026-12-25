@@ -6,14 +6,20 @@ export type RoomPhase = "lobby" | "active_round" | "round_cooldown" | "ended";
 export type RoomPlayer = {
   displayName: string;
   id: string;
+  /** False while the server holds the seat of a player who lost connection. */
+  isConnected: boolean;
   isDrawer: boolean;
   isHost: boolean;
   principalType: "user" | "guest" | "bot";
+  /** Points of the current round. */
   score: number;
+  /** Points of the whole game, or null if the server does not send them. */
+  totalScore: number | null;
 };
 
 export type RoomSnapshot = {
   canStartGame: boolean;
+  drawerId: string | null;
   drawerName: string | null;
   gameId?: string | null;
   modeLabel: string;
@@ -30,6 +36,7 @@ export function createPlaceholderRoomSnapshot(
 ): RoomSnapshot {
   return {
     canStartGame: false,
+    drawerId: null,
     drawerName: null,
     gameId: null,
     modeLabel: "Free draw",
@@ -38,10 +45,12 @@ export function createPlaceholderRoomSnapshot(
       {
         displayName: principal.display_name,
         id: principal.id,
+        isConnected: true,
         isDrawer: false,
         isHost: true,
         principalType: principal.type,
         score: 0,
+        totalScore: null,
       },
     ],
     roundEndsAt: null,
@@ -64,6 +73,7 @@ export function realtimeSnapshotToRoomSnapshot(
       snapshot.game_state === "idle" &&
       snapshot.host_id === currentPrincipalId &&
       snapshot.players.length >= 2,
+    drawerId,
     drawerName: drawer?.display_name ?? null,
     gameId: snapshot.game?.id ?? null,
     modeLabel:
@@ -80,10 +90,12 @@ export function realtimeSnapshotToRoomSnapshot(
     players: snapshot.players.map((player) => ({
       displayName: player.display_name,
       id: player.id,
+      isConnected: player.is_connected,
       isDrawer: player.id === drawerId,
       isHost: player.id === snapshot.host_id,
       principalType: player.type,
       score: player.score,
+      totalScore: player.total_score ?? null,
     })),
     roundEndsAt: snapshot.game?.round_ends_at ?? null,
     roundLabel:
