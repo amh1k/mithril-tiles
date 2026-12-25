@@ -144,6 +144,23 @@
   color: var(--mithril);
 }
 
+.banner__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+}
+
+.banner--form .banner__logo {
+  height: clamp(84px, 14vh, 130px);
+}
+
+.prose {
+  display: grid;
+  gap: 14px;
+  color: var(--mithril);
+}
+
 .banner__links {
   display: flex;
   flex-wrap: wrap;
@@ -411,7 +428,7 @@
     right: 8px;
   }
 
-  .banner__logo {
+  .banner:not(.banner--form) .banner__logo {
     height: clamp(130px, 21vh, 190px);
   }
 }
