@@ -117,6 +117,13 @@ function Room({ principal, roomCode }: RoomShellProps) {
     startGameStatus === "idle" &&
     socket.status === "connected";
   const isCurrentPlayerDrawer = roomSnapshot.drawerId === principal.id;
+  const hasGuessed =
+    roomSnapshot.players.some(
+      (player) => player.id === principal.id && player.score > 0,
+    ) ||
+    socket.guessResults.some(
+      ({ result }) => result.participant_id === principal.id,
+    );
   const guesserWord =
     roomSnapshot.phase === "active_round" &&
     socket.guesserWord != null &&
@@ -210,11 +217,13 @@ function Room({ principal, roomCode }: RoomShellProps) {
 
         <ChatPanel
           guessResults={socket.guessResults}
+          hasGuessed={hasGuessed}
           isConnected={socket.status === "connected"}
           isCurrentPlayerDrawer={isCurrentPlayerDrawer}
           messages={socket.messages}
           onSend={socket.sendChatMessage}
           phase={roomSnapshot.phase}
+          roundKey={`${roomSnapshot.gameId}:${roomSnapshot.roundStartedAt}`}
         />
       </section>
 

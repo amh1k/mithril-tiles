@@ -599,10 +599,7 @@ describe("RoomShell", () => {
     expect(
       screen.queryByRole("group", { name: "Drawing tool" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Chat message")).toHaveAttribute(
-      "placeholder",
-      "Type /guess followed by your answer",
-    );
+    expect(screen.getByLabelText("Your guess")).toBeEnabled();
   });
 
   it("tells players with the same name apart by their id", async () => {
@@ -642,6 +639,15 @@ describe("RoomShell", () => {
     expect(
       screen.getByRole("group", { name: "Drawing tool" }),
     ).toBeInTheDocument();
+  });
+
+  it("remembers a correct guess after joining the round again", async () => {
+    const snapshot = activeRoundSnapshot({ drawerId: playerTwoId });
+    snapshot.players[0].score = 80;
+    renderRoomShell({ roomSnapshot: snapshot });
+
+    expect(await screen.findByText(/You found the word!/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Your guess")).not.toBeInTheDocument();
   });
 
   it.each([
