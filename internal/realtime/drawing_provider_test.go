@@ -101,3 +101,14 @@ func TestGroqDrawingProviderParsesNormalizedStrokePlan(t *testing.T) {
 		t.Fatalf("unexpected Groq drawing plan: %+v", strokes)
 	}
 }
+
+func TestBuiltInDrawingsAreValid(t *testing.T) {
+	for word, strokes := range drawingTemplates {
+		if !validBotDrawing(strokes) {
+			t.Errorf("the drawing of %q has %d strokes or an invalid one", word, len(strokes))
+		}
+	}
+	if !validBotDrawing(fallbackDrawing) {
+		t.Error("the fallback drawing is invalid")
+	}
+}

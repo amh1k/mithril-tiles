@@ -2,16 +2,17 @@ package realtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strings"
+	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"mithrilTiles.abdulmoiz.net/internal/data"
 )
 
-const roundDuration = 60 * time.Second
 const totalRounds = 2
 
 type GameState string
@@ -22,7 +23,7 @@ const (
 	GameStateStarted   GameState = "started"
 	GameStateEnding    GameState = "ending"
 	GameStateCompleted GameState = "completed"
-	GameStateEndFailed GameState = "end_failed"
+	GameStateAbandoned GameState = "abandoned"
 )
 
 type RoundState string
@@ -44,7 +45,8 @@ type RoomPlayer struct {
 	Type        string    `json:"type"`
 	DisplayName string    `json:"display_name"`
 	AvatarURL   *string   `json:"avatar_url"`
-	Score       int       `json:"score"`
+	Score       int       `json:"score"`       // current round
+	TotalScore  int       `json:"total_score"` // whole game
 	IsConnected bool      `json:"is_connected"`
 }
 
@@ -76,20 +78,6 @@ const (
 	GameRounds = 3
 	MaxPlayers = 5
 )
-
-type endGameRetryPolicy struct {
-	MaxAttempts    int
-	AttemptTimeout time.Duration
-	InitialBackoff time.Duration
-	MaxBackoff     time.Duration
-}
-
-var defaultEndGameRetryPolicy = endGameRetryPolicy{
-	MaxAttempts:    4,
-	AttemptTimeout: 3 * time.Second,
-	InitialBackoff: time.Second,
-	MaxBackoff:     8 * time.Second,
-}
 
 type AddBotCommand struct {
 	RequestedBy uuid.UUID
@@ -152,6 +140,8 @@ type SubmitGuessCommand struct {
 	Text          string
 	GameID        uuid.UUID
 	RoundNo       int
+	currentRound  bool          // ignore GameID and RoundNo, judge by the round in progress
+	handled       chan struct{} // optional, closed once the guess was judged
 }
 type BotBehaviorPolicy struct {
 	GuessDelay         time.Duration
@@ -167,12 +157,12 @@ type Room struct {
 
 	join           chan joinRequest
 	leave          chan *Player
-	broadcast      chan string
+	graceExpired   chan *Player     // held seat was not reclaimed in time
+	broadcast      chan string      // system messages
+	chat           chan ChatMessage // messages of players
 	listPlayers    chan *Player
 	startGame      chan gameStartCommand
-	gameStartDone  chan gameStartCompletion
 	directMessage  chan DirectMessage
-	snapshot       chan struct{}
 	correctGuesses int
 	HostPlayer     *Player
 	currentWord    string
@@ -183,18 +173,30 @@ type Room struct {
 	wordPackID     uuid.UUID
 	gameState      GameState
 	RoundState     RoundState
-	roundInfo      chan string
-	roundCancel    func()
+	roundTimer     *time.Timer
+	roundCancel    context.CancelFunc // stops hints
+	roundStartedAt time.Time
+	lastHint       string // latest guesser_word message of the round
 	done           chan struct{}
 	doneOnce       sync.Once
+	ctx            context.Context // canceled when the room closes
+	cancel         context.CancelFunc
 	gameLifecycle  GameLifecycle
-	endGameRetry   endGameRetryPolicy
+	settings       RoomSettings
 	deleteRoom     func(roomCode string)
-	endGame        chan struct{} // differnt from done
+	creator        principalScoreKey
+	emptyTimer     *time.Timer // closes a lobby without people
+	restarting     atomic.Bool // closed because the server stops
+	connections    atomic.Int32
+	savingStart    atomic.Pointer[chan struct{}] // closed once a new game is saved or refused
+	closedEmpty    atomic.Bool                   // closed by emptyTimer, so the code can be used again
+	savedGameID    atomic.Pointer[uuid.UUID]     // readable without mu, see abandonSavedGame
+	seatChanged    chan struct{}                 // wakes waitForNextRound
 
 	//drawing
-	drawStroke chan DrawStroke
-	trackDrawers   map[*Player]int
+	drawStroke     chan DrawStroke
+	skippedStrokes chan *Player // can take a whole drawing again, see sendStrokeLocked
+	trackDrawers   map[principalScoreKey]bool
 
 	addBot          chan AddBotCommand
 	removeBot       chan RemoveBotCommand
@@ -202,35 +204,28 @@ type Room struct {
 	submitGuess     chan SubmitGuessCommand
 	drawingProvider DrawingProvider
 	guessProvider   GuessProvider
+	botVocabulary   []string // set once, before the first round
 
 	//Scores
-	scoresMu     sync.Mutex
-	scores       map[*Player]int
+	// Both hold recorded game participants only, so everything in them can be saved.
+	scores       map[principalScoreKey]int // current round
 	globalScores map[principalScoreKey]PlayerFinalScore
 
-	//draw histroy (optional)
-	// strokesMu sync.Mutex
-	// strokes   []DrawStroke
+	strokes []DrawStroke // drawing of the current round, for late joiners
 
 	// State2
-	players       map[*Player]bool
+	players       map[*Player]bool // see seats.go
+	nextSeatOrder int
 	mu            sync.Mutex
 	totalMessages int
-	startTime     time.Time
+	// Messages that only their author can see, see pretendBroadcast.
+	hiddenMessages map[principalScoreKey]int
+	startTime      time.Time
 
 	// Message history
 	messages      *RingBuffer[Message]
 	messageMu     sync.Mutex
 	nextMessageID int
-
-	// Persistence
-	// walFile *os.File
-	// walMu   sync.Mutex
-	// dataDir string
-
-	// Sessions
-	sessions   map[string]*SessionInfo
-	sessionsMu sync.Mutex
 
 	botRuntimes map[uuid.UUID]*BotRuntime
 }
@@ -253,105 +248,86 @@ func newRoom(
 	if gameLifecycle == nil {
 		return nil, fmt.Errorf("game lifecycle is required")
 	}
+	return buildRoom(roomCode, gameLifecycle, deleteRoom, messageHistoryCapacity)
+}
+
+func buildRoom(
+	roomCode string,
+	gameLifecycle GameLifecycle,
+	deleteRoom func(roomCode string),
+	messageHistoryCapacity int,
+) (*Room, error) {
 	messages, err := NewRingBuffer[Message](messageHistoryCapacity)
 	if err != nil {
 		return nil, fmt.Errorf("create message history: %w", err)
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
 	cr := &Room{
+		ctx:             ctx,
+		cancel:          cancel,
 		players:         make(map[*Player]bool),
 		join:            make(chan joinRequest),
 		leave:           make(chan *Player),
+		graceExpired:    make(chan *Player),
 		broadcast:       make(chan string),
+		chat:            make(chan ChatMessage),
 		listPlayers:     make(chan *Player),
 		startGame:       make(chan gameStartCommand),
-		gameStartDone:   make(chan gameStartCompletion, 1),
 		directMessage:   make(chan DirectMessage),
-		snapshot:        make(chan struct{}),
 		drawStroke:      make(chan DrawStroke, 256),
-		scores:          make(map[*Player]int),
+		scores:          make(map[principalScoreKey]int),
 		globalScores:    make(map[principalScoreKey]PlayerFinalScore),
-		sessions:        make(map[string]*SessionInfo),
 		messages:        messages,
+		hiddenMessages:  make(map[principalScoreKey]int),
 		startTime:       time.Now(),
 		roomCode:        roomCode,
 		gameState:       GameStateIdle,
 		RoundState:      RoundStateIdle,
 		correctGuesses:  0,
 		currentRoundNo:  0,
-		roundInfo:       make(chan string, 20),
 		gameLifecycle:   gameLifecycle,
-		endGameRetry:    defaultEndGameRetryPolicy,
+		settings:        DefaultRoomSettings(),
 		done:            make(chan struct{}),
-		endGame:         make(chan struct{}),
+		seatChanged:     make(chan struct{}, 1),
 		deleteRoom:      deleteRoom,
 		addBot:          make(chan AddBotCommand, 10),
 		removeBot:       make(chan RemoveBotCommand, 10),
 		botAction:       make(chan botActionCompletion, 16),
-		submitGuess:     make(chan SubmitGuessCommand, 32),
+		skippedStrokes:  make(chan *Player),
+		submitGuess:     make(chan SubmitGuessCommand),
 		drawingProvider: TemplateDrawingProvider{},
 		guessProvider:   DeterministicGuessProvider{},
 		botRuntimes:     make(map[uuid.UUID]*BotRuntime),
-		trackDrawers:    make(map[*Player]int),
+		trackDrawers:    make(map[principalScoreKey]bool),
 	}
 
 	return cr, nil
 }
+
+// NewRoomUnitTest builds a room without persistence.
 func NewRoomUnitTest(roomCode string) (*Room, error) {
-	messages, err := NewRingBuffer[Message](DefaultMessageHistoryCapacity)
-	if err != nil {
-		return nil, fmt.Errorf("create message history: %w", err)
-	}
-
-	cr := &Room{
-		players:         make(map[*Player]bool),
-		join:            make(chan joinRequest),
-		leave:           make(chan *Player),
-		broadcast:       make(chan string),
-		listPlayers:     make(chan *Player),
-		startGame:       make(chan gameStartCommand),
-		gameStartDone:   make(chan gameStartCompletion, 1),
-		directMessage:   make(chan DirectMessage),
-		snapshot:        make(chan struct{}),
-		drawStroke:      make(chan DrawStroke, 256),
-		scores:          make(map[*Player]int),
-		globalScores:    make(map[principalScoreKey]PlayerFinalScore),
-		sessions:        make(map[string]*SessionInfo),
-		messages:        messages,
-		startTime:       time.Now(),
-		roomCode:        roomCode,
-		gameState:       GameStateIdle,
-		correctGuesses:  0,
-		currentRoundNo:  0,
-		roundInfo:       make(chan string, 20),
-		endGameRetry:    defaultEndGameRetryPolicy,
-		done:            make(chan struct{}),
-		addBot:          make(chan AddBotCommand, 10),
-		removeBot:       make(chan RemoveBotCommand, 10),
-		botAction:       make(chan botActionCompletion, 16),
-		submitGuess:     make(chan SubmitGuessCommand, 32),
-		drawingProvider: TemplateDrawingProvider{},
-		guessProvider:   DeterministicGuessProvider{},
-		botRuntimes:     make(map[uuid.UUID]*BotRuntime),
-	}
-
-	return cr, nil
-
+	return buildRoom(roomCode, nil, nil, DefaultMessageHistoryCapacity)
 }
 
 func (r *Room) Run() {
-	fmt.Println("Room heartbeat started...")
-	go r.cleanupInactiveplayers()
+	defer r.recoverPanic("run loop")
 	for {
 		select {
 		case request := <-r.join:
 			r.handleJoin(request)
 
 		case player := <-r.leave:
+			r.handleDisconnect(player)
+
+		case player := <-r.graceExpired:
 			r.handleLeave(player)
 
 		case message := <-r.broadcast:
 			r.handleBroadcast(message)
+
+		case chat := <-r.chat:
+			r.handleChat(chat)
 
 		case player := <-r.listPlayers:
 			r.sendUserList(player)
@@ -359,20 +335,13 @@ func (r *Room) Run() {
 		case dm := <-r.directMessage:
 			r.handleDirectMessage(dm)
 
-		case <-r.snapshot:
-			r.handleSnapshotRequest()
+		case player := <-r.skippedStrokes:
+			r.resyncCanvas(player)
 
 		case stroke := <-r.drawStroke:
 			r.handleDrawStroke(stroke)
 		case command := <-r.startGame:
 			r.handleStartGame(command)
-		case completion := <-r.gameStartDone:
-			r.handleGameStartCompleted(completion)
-
-		case <-r.roundInfo:
-			go r.endRound()
-		case <-r.endGame:
-			go r.handleEndGame()
 
 		case command := <-r.addBot:
 			r.handleAddBot(command)
@@ -387,42 +356,41 @@ func (r *Room) Run() {
 		}
 	}
 }
-func (r *Room) GetScores() map[*Player]int {
-	return r.scores
-}
 
+// close must not take r.mu: it also runs after a panic that may still hold it.
+// Everything the room started stops through r.done or r.ctx.
 func (r *Room) close() {
 	r.doneOnce.Do(func() {
-		r.stopBotRuntimes()
 		close(r.done)
+		r.cancel()
 	})
 }
 func (r *Room) handleAddBot(addBotCommand AddBotCommand) {
 	r.mu.Lock()
 	if r.HostPlayer == nil || addBotCommand.RequestedBy != r.HostPlayer.Principal.ID() {
 		r.mu.Unlock()
-		addBotCommand.Result <- fmt.Errorf("only host can add bots")
+		addBotCommand.Result <- ErrOnlyHostCanManageBots
 		return
 	}
 	if r.gameState != GameStateIdle {
 		r.mu.Unlock()
-		addBotCommand.Result <- fmt.Errorf("bots can only be added while the game is idle")
+		addBotCommand.Result <- ErrBotsLocked
 		return
 	}
 	if !addBotCommand.Profile.IsActive {
 		r.mu.Unlock()
-		addBotCommand.Result <- fmt.Errorf("bot profile is inactive")
+		addBotCommand.Result <- ErrBotUnavailable
 		return
 	}
 	for existingPlayer := range r.players {
 		if existingPlayer.Type == botPlayer && existingPlayer.Principal.ID() == addBotCommand.Profile.ID {
 			r.mu.Unlock()
-			addBotCommand.Result <- fmt.Errorf("bot profile is already in the room")
+			addBotCommand.Result <- ErrBotAlreadyInRoom
 			return
 		}
-		if existingPlayer.Principal.DisplayName() == addBotCommand.Profile.Name {
+		if nameKey(existingPlayer.name()) == nameKey(addBotCommand.Profile.Name) {
 			r.mu.Unlock()
-			addBotCommand.Result <- fmt.Errorf("display name is already in use")
+			addBotCommand.Result <- ErrNameInUse
 			return
 		}
 	}
@@ -432,13 +400,11 @@ func (r *Room) handleAddBot(addBotCommand AddBotCommand) {
 		BotProfile: &addBotCommand.Profile,
 	}
 	player := &Player{
-		Conn:           nil,
-		Principal:      principal,
-		Outgoing:       make(chan string, 10),
-		LastActive:     time.Now(),
-		ReconnectToken: uuid.NewString(),
-		cancel:         func() {},
-		Type:           botPlayer,
+		Conn:       nil,
+		Principal:  principal,
+		LastActive: time.Now(),
+		cancel:     func() {},
+		Type:       botPlayer,
 	}
 	joinResult := make(chan error, 1)
 	r.handleJoin(joinRequest{player: player, result: joinResult})
@@ -446,19 +412,18 @@ func (r *Room) handleAddBot(addBotCommand AddBotCommand) {
 		addBotCommand.Result <- err
 		return
 	}
-	r.handleSnapshotRequest()
 	addBotCommand.Result <- nil
 }
 func (r *Room) handleRemoveBot(removeBotCommand RemoveBotCommand) {
 	r.mu.Lock()
 	if r.HostPlayer == nil || removeBotCommand.RequestedBy != r.HostPlayer.Principal.ID() {
 		r.mu.Unlock()
-		removeBotCommand.Result <- fmt.Errorf("only host can remove bots")
+		removeBotCommand.Result <- ErrOnlyHostCanManageBots
 		return
 	}
 	if r.gameState != GameStateIdle {
 		r.mu.Unlock()
-		removeBotCommand.Result <- fmt.Errorf("bots can only be removed while the game is idle")
+		removeBotCommand.Result <- ErrBotsLocked
 		return
 	}
 
@@ -472,7 +437,7 @@ func (r *Room) handleRemoveBot(removeBotCommand RemoveBotCommand) {
 	r.mu.Unlock()
 
 	if targetBot == nil {
-		removeBotCommand.Result <- fmt.Errorf("bot player not found")
+		removeBotCommand.Result <- ErrBotNotInRoom
 		return
 	}
 
@@ -500,28 +465,6 @@ func (r *Room) handleRemoveBot(removeBotCommand RemoveBotCommand) {
 
 // }
 
-func (r *Room) AddToAddBotChannel(ctx context.Context, addBotCommand AddBotCommand) error {
-	select {
-	case r.addBot <- addBotCommand:
-		fmt.Println("Success adding bot my lord!")
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-r.done:
-		return fmt.Errorf("room was closed")
-	}
-}
-func (r *Room) AddToRemoveBotChannel(ctx context.Context, removeBotCommand RemoveBotCommand) error {
-	select {
-	case r.removeBot <- removeBotCommand:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-r.done:
-		return fmt.Errorf("room was closed")
-	}
-}
-
 func (r *Room) SubmitGuess(ctx context.Context, command SubmitGuessCommand) error {
 	select {
 	case r.submitGuess <- command:
@@ -535,9 +478,12 @@ func (r *Room) SubmitGuess(ctx context.Context, command SubmitGuessCommand) erro
 
 func (r *Room) startBotRuntimesForRound() {
 	r.stopBotRuntimes()
-	fmt.Println("Start bot runtimeForround called ")
 
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.RoundState != RoundStateStarted {
+		return
+	}
 	gameID := r.gameID
 	roundNo := r.currentRoundNo
 	word := r.currentWord
@@ -545,13 +491,12 @@ func (r *Room) startBotRuntimesForRound() {
 	if r.currentDrawer != nil {
 		drawerID = r.currentDrawer.Principal.ID()
 	}
-	runtimes := make([]*BotRuntime, 0)
 	for player := range r.players {
 		if player.Type != botPlayer || player.Principal.BotProfile == nil {
 			continue
 		}
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(r.ctx)
 		runtime := &BotRuntime{
 			BotID:   player.Principal.ID(),
 			Profile: *player.Principal.BotProfile,
@@ -560,26 +505,21 @@ func (r *Room) startBotRuntimesForRound() {
 			done:    make(chan struct{}),
 		}
 		r.botRuntimes[runtime.BotID] = runtime
-		runtimes = append(runtimes, runtime)
 		isDrawer := runtime.BotID == drawerID
 		drawerWord := ""
+		vocabulary := r.botVocabulary
 		if isDrawer {
 			drawerWord = word
 		}
-		fmt.Println("Start bot runtimeForround called ")
-		go r.runBotRuntime(ctx, runtime, BotActionMetadata{
-			GameID:  gameID,
-			RoundNo: roundNo,
-			BotID:   runtime.BotID,
-		}, isDrawer, drawerWord)
+		metadata := BotActionMetadata{GameID: gameID, RoundNo: roundNo, BotID: runtime.BotID}
+		r.goSafe("bot runtime", func() { r.runBotRuntime(ctx, runtime, metadata, isDrawer, drawerWord, vocabulary) })
 	}
-	r.mu.Unlock()
 }
 
-func (r *Room) runBotRuntime(ctx context.Context, runtime *BotRuntime, metadata BotActionMetadata, isDrawer bool, word string) {
+func (r *Room) runBotRuntime(ctx context.Context, runtime *BotRuntime, metadata BotActionMetadata, isDrawer bool, word string, vocabulary []string) {
 	defer close(runtime.done)
 	if !isDrawer {
-		r.runGuesserRuntime(ctx, runtime, metadata)
+		r.runGuesserRuntime(ctx, runtime, metadata, vocabulary)
 		return
 	}
 	policy := behaviorPolicyFor(runtime.Profile)
@@ -594,20 +534,8 @@ func (r *Room) runBotRuntime(ctx context.Context, runtime *BotRuntime, metadata 
 		return
 	case <-timer.C:
 	}
-	fmt.Println("Runbotruntime!")
 
-	provider := r.drawingProvider
-	if provider == nil {
-		provider = TemplateDrawingProvider{}
-	}
-	strokes, err := provider.Plan(ctx, DrawingInput{Word: word, Profile: runtime.Profile})
-	fmt.Println(err)
-	if err != nil {
-		strokes, err = TemplateDrawingProvider{}.Plan(ctx, DrawingInput{Word: word, Profile: runtime.Profile})
-		if err != nil {
-			return
-		}
-	}
+	strokes := r.planBotDrawing(ctx, DrawingInput{Word: word, Profile: runtime.Profile})
 	for _, stroke := range limitDrawingStrokes(strokes, policy.MaxDrawingStrokes) {
 		completion := botActionCompletion{
 			Metadata: metadata,
@@ -616,7 +544,6 @@ func (r *Room) runBotRuntime(ctx context.Context, runtime *BotRuntime, metadata 
 		}
 		select {
 		case r.botAction <- completion:
-			fmt.Println("Successful sent completiton to bot action for bot drawer!")
 		case <-ctx.Done():
 			return
 		case <-r.done:
@@ -638,7 +565,39 @@ func (r *Room) runBotRuntime(ctx context.Context, runtime *BotRuntime, metadata 
 	}
 }
 
-func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metadata BotActionMetadata) {
+// planBotDrawing uses the built-in drawings if the provider has no usable plan.
+func (r *Room) planBotDrawing(ctx context.Context, input DrawingInput) []DrawStroke {
+	strokes, err := r.drawingProvider.Plan(ctx, input)
+	if err == nil && validBotDrawing(strokes) {
+		return strokes
+	}
+	r.logBotFallback(ctx, "drawing", err)
+	strokes, _ = TemplateDrawingProvider{}.Plan(ctx, input)
+	return strokes
+}
+
+// chooseBotGuess uses the built-in guesses if the provider has no usable one.
+func (r *Room) chooseBotGuess(ctx context.Context, input GuessInput, attempted map[string]struct{}) string {
+	reply, err := r.guessProvider.Guess(ctx, input)
+	if err == nil {
+		if guess := validProviderGuess(input.MaskedWord, reply, attempted); guess != "" {
+			return guess
+		}
+	}
+	r.logBotFallback(ctx, "guess", err)
+	guess, _ := DeterministicGuessProvider{}.Guess(ctx, input)
+	return validProviderGuess(input.MaskedWord, guess, attempted)
+}
+
+// logBotFallback must not log words or replies. The limiter reports its limits
+// itself, and a canceled call only means that the round is over.
+func (r *Room) logBotFallback(ctx context.Context, action string, err error) {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, errProviderLimit) {
+		slog.Warn("AI provider failed; bot uses the built-in fallback", "room_code", r.roomCode, "action", action, "error", err)
+	}
+}
+
+func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metadata BotActionMetadata, vocabulary []string) {
 	perception := BotPerception{RoundNo: metadata.RoundNo}
 	policy := behaviorPolicyFor(runtime.Profile)
 	attempted := make(map[string]struct{})
@@ -654,39 +613,21 @@ func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metad
 				continue
 			}
 			switch event.Type {
-				
+
 			case botEventMaskedWord:
-				fmt.Println("maksed word sent to the runtime atleast")
 				perception.MaskedWord = event.MaskedWord
-				if attempts >= policy.MaxGuessAttempts || revealedLetterCount(perception.MaskedWord) < policy.MinRevealedLetters {
+				if attempts >= policy.MaxGuessAttempts || revealedLetterCount(perception.MaskedWord) < requiredRevealedLetters(perception.MaskedWord, policy.MinRevealedLetters) {
 					continue
-				}
-				provider := r.guessProvider
-				if provider == nil {
-					provider = DeterministicGuessProvider{}
 				}
 				input := GuessInput{
 					RoundNo:         perception.RoundNo,
 					MaskedWord:      perception.MaskedWord,
 					Strokes:         append([]DrawStroke(nil), perception.Strokes...),
 					PreviousGuesses: attemptedGuesses(attempted),
+					Vocabulary:      vocabulary,
 				}
-				guess, err := provider.Guess(ctx, input)
-				if err != nil {
-					fmt.Println("Error found in provider.guess")
-					fmt.Println(err)
-					guess = validProviderGuess(perception.MaskedWord, guess, attempted)
-				}
+				guess := r.chooseBotGuess(ctx, input, attempted)
 				if guess == "" {
-					fmt.Println("Empty guess")
-					guess, err = DeterministicGuessProvider{}.Guess(ctx, input)
-					if err != nil {
-						continue
-					}
-				}
-				guess = validProviderGuess(perception.MaskedWord, guess, attempted)
-				if guess == "" {
-					fmt.Println("Guess not valid my man")
 					continue
 				}
 
@@ -703,16 +644,25 @@ func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metad
 
 				attempted[guess] = struct{}{}
 				attempts++
-				fmt.Println("Atleast runGueeserruntime called")
-				fmt.Println(guess)
-				_ = r.SubmitGuess(ctx, SubmitGuessCommand{
+				handled := make(chan struct{})
+				err := r.SubmitGuess(ctx, SubmitGuessCommand{
 					ParticipantID: runtime.BotID,
 					Text:          guess,
 					GameID:        metadata.GameID,
 					RoundNo:       metadata.RoundNo,
+					handled:       handled,
 				})
+				if err != nil {
+					return
+				}
+				select {
+				case <-handled:
+				case <-r.done:
+				}
+				if ctx.Err() != nil { // the guess was correct or the round is over
+					return
+				}
 			case botEventStroke:
-				// fmt.Println("bot event stroke sent to the runtime atleast")
 				if event.Stroke == nil {
 					continue
 				}
@@ -723,33 +673,6 @@ func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metad
 			}
 		}
 	}
-}
-
-func deterministicTemplateGuess(maskedWord string, attempted map[string]struct{}) string {
-	maskedWord = strings.ToLower(strings.TrimSpace(maskedWord))
-	if maskedWord == "" {
-		return ""
-	}
-
-	candidates := templateCandidates()
-	for _, candidate := range candidates {
-		if _, alreadyTried := attempted[candidate]; alreadyTried || len(candidate) != len(maskedWord) {
-			continue
-		}
-
-		matches := true
-		for i := range candidate {
-			if maskedWord[i] != '_' && maskedWord[i] != candidate[i] {
-				matches = false
-				break
-			}
-		}
-		if matches {
-			return candidate
-		}
-	}
-
-	return ""
 }
 
 func (r *Room) handleBotActionCompletion(completion botActionCompletion) {
@@ -770,41 +693,21 @@ func (r *Room) handleBotActionCompletion(completion botActionCompletion) {
 		r.mu.Unlock()
 		return
 	}
-	if completion.Kind != botActionDraw || len(completion.Strokes) == 0 || len(completion.Strokes) > 64 {
+	if completion.Kind != botActionDraw || !validBotDrawing(completion.Strokes) {
 		r.mu.Unlock()
 		return
 	}
 
-	drawerName := r.currentDrawer.Principal.DisplayName()
+	drawerName := r.currentDrawer.name()
 	roomCode := r.roomCode
 	r.mu.Unlock()
 
 	for _, stroke := range completion.Strokes {
-		if !validBotStroke(stroke) {
-			return
-		}
-	}
-	for _, stroke := range completion.Strokes {
 		stroke.ActorID = completion.Metadata.BotID
 		stroke.From = drawerName
 		stroke.RoomCode = roomCode
-		fmt.Println("This was called in handleBotActionCompleteds!")
-		fmt.Println(stroke)
 		r.handleDrawStroke(stroke)
 	}
-}
-
-func validBotStroke(stroke DrawStroke) bool {
-	if stroke.FromX < 0 || stroke.FromX > 1 ||
-		stroke.FromY < 0 || stroke.FromY > 1 ||
-		stroke.ToX < 0 || stroke.ToX > 1 ||
-		stroke.ToY < 0 || stroke.ToY > 1 {
-		return false
-	}
-	if stroke.Color != "#000000" {
-		return false
-	}
-	return stroke.BrushSize > 0 && stroke.BrushSize <= 20
 }
 
 func (r *Room) stopBotRuntime(botID uuid.UUID) {

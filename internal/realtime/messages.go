@@ -8,9 +8,18 @@ type Message struct {
 	Content   string    `json:"content"`
 	Timestamp time.Time `json:"timestamp"`
 	Channel   string    `json:"channel"` // "global" or "private:username"
+
+	onlyFor *principalScoreKey // the only one who may see it, see messageHidden
+}
+
+// ChatMessage and DirectMessage carry text from a player to the room loop, which
+// decides who may read it.
+type ChatMessage struct {
+	from *Player
+	text string
 }
 
 type DirectMessage struct {
-	toClient *Player
-	message  string
+	from *Player
+	text string // recipient and message, see handleDirectMessage
 }

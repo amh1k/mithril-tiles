@@ -14,7 +14,8 @@ import (
 )
 
 type endGameLifecycleStub struct {
-	endGame func(context.Context, GameEndRequest) (*GameEndResult, error)
+	abandoned atomic.Int32
+	endGame   func(context.Context, GameEndRequest) (*GameEndResult, error)
 }
 
 func (s *endGameLifecycleStub) StartGame(
@@ -42,6 +43,11 @@ func (s *endGameLifecycleStub) EndGame(
 	return s.endGame(ctx, request)
 }
 
+func (s *endGameLifecycleStub) AbandonGame(context.Context, GameAbandonRequest) error {
+	s.abandoned.Add(1)
+	return nil
+}
+
 func TestPersistEndGameUsesFreshContextForRetry(t *testing.T) {
 	var attempts atomic.Int32
 	gameID := uuid.New()
@@ -61,7 +67,7 @@ func TestPersistEndGameUsesFreshContextForRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room.endGameRetry = endGameRetryPolicy{
+	room.settings.SaveRetry = RetryPolicy{
 		MaxAttempts:    2,
 		AttemptTimeout: 10 * time.Millisecond,
 		InitialBackoff: time.Millisecond,
@@ -88,14 +94,14 @@ func TestPersistEndGameStopsOnNonRetryableError(t *testing.T) {
 	lifecycle := &endGameLifecycleStub{
 		endGame: func(context.Context, GameEndRequest) (*GameEndResult, error) {
 			attempts.Add(1)
-			return nil, fmt.Errorf("%w: invalid final scores", ErrGameEndNotRetryable)
+			return nil, fmt.Errorf("%w: invalid final scores", ErrSaveNotRetryable)
 		},
 	}
 	room, err := NewRoom("permanent-error", lifecycle, func(string) {})
 	if err != nil {
 		t.Fatal(err)
 	}
-	room.endGameRetry = endGameRetryPolicy{
+	room.settings.SaveRetry = RetryPolicy{
 		MaxAttempts:    4,
 		AttemptTimeout: time.Second,
 		InitialBackoff: time.Millisecond,
@@ -103,7 +109,7 @@ func TestPersistEndGameStopsOnNonRetryableError(t *testing.T) {
 	}
 
 	_, err = room.persistEndGame(GameEndRequest{GameID: uuid.New(), RoomCode: "permanent-error"})
-	if !errors.Is(err, ErrGameEndNotRetryable) {
+	if !errors.Is(err, ErrSaveNotRetryable) {
 		t.Fatalf("expected non-retryable error, got %v", err)
 	}
 	if attempts.Load() != 1 {
@@ -123,7 +129,7 @@ func TestPersistEndGameStopsAfterMaximumAttempts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room.endGameRetry = endGameRetryPolicy{
+	room.settings.SaveRetry = RetryPolicy{
 		MaxAttempts:    3,
 		AttemptTimeout: time.Second,
 		InitialBackoff: time.Millisecond,
@@ -131,7 +137,7 @@ func TestPersistEndGameStopsAfterMaximumAttempts(t *testing.T) {
 	}
 
 	_, err = room.persistEndGame(GameEndRequest{GameID: uuid.New(), RoomCode: "retry-limit"})
-	if !errors.Is(err, ErrGameEndRetriesExhausted) {
+	if !errors.Is(err, ErrSaveRetriesExhausted) {
 		t.Fatalf("expected exhausted retry error, got %v", err)
 	}
 	if attempts.Load() != 3 {
@@ -151,7 +157,7 @@ func TestPersistEndGameStopsDuringBackoffWhenRoomCloses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room.endGameRetry = endGameRetryPolicy{
+	room.settings.SaveRetry = RetryPolicy{
 		MaxAttempts:    3,
 		AttemptTimeout: time.Second,
 		InitialBackoff: time.Hour,
@@ -179,10 +185,10 @@ func TestPersistEndGameStopsDuringBackoffWhenRoomCloses(t *testing.T) {
 	}
 }
 
-func TestHandleEndGameMovesToFailedState(t *testing.T) {
+func TestHandleEndGameAbandonsGameWhenSaveFails(t *testing.T) {
 	lifecycle := &endGameLifecycleStub{
 		endGame: func(context.Context, GameEndRequest) (*GameEndResult, error) {
-			return nil, fmt.Errorf("%w: invalid final scores", ErrGameEndNotRetryable)
+			return nil, fmt.Errorf("%w: invalid final scores", ErrSaveNotRetryable)
 		},
 	}
 	room, err := NewRoom("failed-end", lifecycle, func(string) {})
@@ -195,13 +201,21 @@ func TestHandleEndGameMovesToFailedState(t *testing.T) {
 
 	room.handleEndGame()
 
-	if room.gameState != GameStateEndFailed {
-		t.Fatalf("expected game state %q, got %q", GameStateEndFailed, room.gameState)
+	if room.gameState != GameStateAbandoned {
+		t.Fatalf("expected game state %q, got %q", GameStateAbandoned, room.gameState)
 	}
 	select {
 	case <-room.broadcast:
 	default:
 		t.Fatal("expected clients to receive a completion-failure message")
+	}
+	if lifecycle.abandoned.Load() != 1 {
+		t.Fatal("expected the saved game to be marked abandoned")
+	}
+	select {
+	case <-room.done:
+	default:
+		t.Fatal("expected the room to be freed")
 	}
 }
 
@@ -226,6 +240,7 @@ func TestConcurrentHandleEndGamePersistsOnlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	room.settings.FinishedRoomLinger = time.Millisecond
 	room.broadcast = make(chan string, 1)
 	room.gameState = GameStateStarted
 	room.gameID = gameID

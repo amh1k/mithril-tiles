@@ -33,6 +33,10 @@ func (s *roundStartLifecycleStub) EndGame(context.Context, GameEndRequest) (*Gam
 	return nil, errors.New("unexpected EndGame call")
 }
 
+func (s *roundStartLifecycleStub) AbandonGame(context.Context, GameAbandonRequest) error {
+	return errors.New("unexpected AbandonGame call")
+}
+
 func TestBroadcast(t *testing.T) {
 	roomTest, err := NewRoomUnitTest("abc")
 	if err != nil {
@@ -158,12 +162,15 @@ func TestDrawStroke(t *testing.T) {
 	}
 	roomTest.mu.Lock()
 	roomTest.currentDrawer = player1
+	roomTest.RoundState = RoundStateStarted
 	roomTest.mu.Unlock()
 	roomTest.join <- joinRequest{player: player1, result: make(chan error, 1)}
 	roomTest.join <- joinRequest{player: player2, result: make(chan error, 1)}
 	roomTest.drawStroke <- drawStrokeTest
-	waitForMessage(t, player1.Outgoing, string(data))
-	// waitForMessage(t, player2.Outgoing, string(data))
+	waitForMessage(t, player2.Outgoing, string(data))
+	if drainContains(player1, "draw_stroke") {
+		t.Fatal("the stroke was sent back to the drawer")
+	}
 	roomTest.close()
 }
 func TestDrawStrokeBeforeRoundDoesNotPanic(t *testing.T) {
@@ -214,10 +221,12 @@ func TestCorrectGuessPublishesStructuredResult(t *testing.T) {
 	}
 	player := &Player{Principal: data.Principal{Type: data.PrincipalUser, User: &data.User{ID: uuid.New(), DisplayName: "Guesser"}}, Outgoing: make(chan string, 2)}
 	room.players[player] = true
-	room.scores[player] = 0
-	room.startTime = time.Now()
+	room.scores[newPrincipalScoreKey(player.Principal)] = 0
+	room.roundStartedAt = time.Now()
+	room.RoundState = RoundStateStarted
+	room.currentWord = "tree"
 
-	room.handleCorrectGuess(player)
+	room.handleGuess(SubmitGuessCommand{ParticipantID: player.Principal.ID(), Text: "Tree"})
 	for range 2 {
 		message := <-player.Outgoing
 		if !strings.Contains(message, `"type":"guess_result"`) {
@@ -260,7 +269,7 @@ func TestPreviousDrawerCanGuessInNextRound(t *testing.T) {
 	room.players[nextDrawer] = true
 	room.gameState = GameStateStarted
 	room.currentRoundNo = 1
-	room.trackDrawers[previousDrawer] = 1
+	room.trackDrawers[newPrincipalScoreKey(previousDrawer.Principal)] = true
 
 	room.startRound()
 
@@ -270,7 +279,7 @@ func TestPreviousDrawerCanGuessInNextRound(t *testing.T) {
 	if len(lifecycle.request.Participants) != 2 {
 		t.Fatalf("expected both players in round persistence, got %d", len(lifecycle.request.Participants))
 	}
-	if _, eligible := room.scores[previousDrawer]; !eligible {
+	if _, eligible := room.scores[newPrincipalScoreKey(previousDrawer.Principal)]; !eligible {
 		t.Fatal("previous drawer was excluded from next-round guess eligibility")
 	}
 
@@ -280,7 +289,7 @@ func TestPreviousDrawerCanGuessInNextRound(t *testing.T) {
 		GameID:        room.gameID,
 		RoundNo:       room.currentRoundNo,
 	})
-	if room.scores[previousDrawer] == 0 {
+	if room.scores[newPrincipalScoreKey(previousDrawer.Principal)] == 0 {
 		t.Fatal("previous drawer's correct second-round guess was not scored")
 	}
 }
@@ -425,7 +434,7 @@ func TestBeginEndGameTransitionsOnlyOnce(t *testing.T) {
 	room.gameState = GameStateStarted
 	room.RoundState = RoundStateStarted
 
-	if !room.beginEndGame() {
+	if _, ok := room.beginEndGame(); !ok {
 		t.Fatal("expected started game to begin ending")
 	}
 	if room.gameState != GameStateEnding {
@@ -434,7 +443,7 @@ func TestBeginEndGameTransitionsOnlyOnce(t *testing.T) {
 	if room.RoundState != RoundStateIdle {
 		t.Fatalf("expected round state %q, got %q", RoundStateIdle, room.RoundState)
 	}
-	if room.beginEndGame() {
+	if _, ok := room.beginEndGame(); ok {
 		t.Fatal("expected duplicate end-game transition to be rejected")
 	}
 }
@@ -461,6 +470,7 @@ func TestFinalScoreSnapshotUsesPrincipalIdentity(t *testing.T) {
 	})
 
 	key := newPrincipalScoreKey(principal)
+	room.globalScores[key] = PlayerFinalScore{Principal: principal}
 	score := room.globalScores[key]
 	score.Points = 2
 	room.globalScores[key] = score
@@ -485,7 +495,7 @@ func TestFinalScoreSnapshotUsesPrincipalIdentity(t *testing.T) {
 		t.Fatal("rejoining reset the principal's score")
 	}
 
-	snapshot := room.finalScoreSnapshot()
+	snapshot := room.finalScoresLocked()
 	score = room.globalScores[key]
 	score.Points = 3
 	room.globalScores[key] = score

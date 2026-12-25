@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"mithrilTiles.abdulmoiz.net/internal/data"
 	"mithrilTiles.abdulmoiz.net/internal/realtime"
@@ -18,6 +21,9 @@ import (
 type gameLifecycleService struct {
 	models data.Models
 }
+
+// maxBotVocabulary bounds what a room keeps in memory for its bots.
+const maxBotVocabulary = 1000
 
 func newGameLifecycleService(models data.Models) *gameLifecycleService {
 	return &gameLifecycleService{models: models}
@@ -55,13 +61,31 @@ func (s *gameLifecycleService) StartGame(
 	}
 	defer tx.Rollback(ctx)
 
-	word, err := s.models.Words.GetRandomForPackWithTx(
+	packActive, err := s.models.Words.IsPackActiveWithTx(ctx, tx, request.WordPackID)
+	if err != nil {
+		return nil, fmt.Errorf("check word pack: %w", err)
+	}
+	if !packActive {
+		return nil, realtime.ErrWordPackUnavailable
+	}
+	word, err := s.models.Words.GetRandomForGameWithTx(
 		ctx,
 		tx,
 		request.WordPackID,
+		uuid.Nil,
 	)
+	if errors.Is(err, data.ErrRecordNotFound) {
+		return nil, realtime.ErrWordPackUnavailable
+	}
 	if err != nil {
 		return nil, fmt.Errorf("select first-round word: %w", err)
+	}
+	var botVocabulary []string
+	if slices.ContainsFunc(request.Participants, func(p data.Principal) bool { return p.IsBot() }) {
+		botVocabulary, err = s.models.Words.GetTextsWithTx(ctx, tx, request.WordPackID, maxBotVocabulary)
+		if err != nil {
+			return nil, fmt.Errorf("select words for bots: %w", err)
+		}
 	}
 
 	startedAt := time.Now()
@@ -76,6 +100,11 @@ func (s *gameLifecycleService) StartGame(
 		StartedAt:         startedAt,
 	}
 	game, err = s.models.Games.InsertWithTx(ctx, tx, game)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "22") {
+		// The settings are the only free-form value of a game.
+		return nil, fmt.Errorf("%w: %w", realtime.ErrInvalidSettings, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("insert game: %w", err)
 	}
@@ -141,10 +170,11 @@ func (s *gameLifecycleService) StartGame(
 	}
 
 	return &realtime.GamePersistenceResult{
-		Game:         game,
-		Participants: participants,
-		Round:        gameRound,
-		Word:         word.Text,
+		Game:          game,
+		Participants:  participants,
+		Round:         gameRound,
+		Word:          word.Text,
+		BotVocabulary: botVocabulary,
 	}, nil
 }
 
@@ -162,9 +192,28 @@ func (s *gameLifecycleService) StartRound(
 	}
 	defer tx.Rollback(ctx)
 
-	game, err := s.models.Games.GetActiveForRoomWithTx(ctx, tx, request.RoomCode)
+	game, err := s.lockStartedGame(ctx, tx, request.GameID, request.RoomCode)
 	if err != nil {
-		return nil, fmt.Errorf("get active game: %w", err)
+		return nil, err
+	}
+
+	// An earlier attempt may have been saved although its reply was lost.
+	existing, err := s.models.GameRounds.GetForUpdateWithTx(ctx, tx, game.ID, request.RoundNumber)
+	if err == nil {
+		if existing.Status != "started" {
+			return nil, nonRetryableError(
+				"round %d is already in status %q",
+				request.RoundNumber,
+				existing.Status,
+			)
+		}
+		return &realtime.RoundStartResult{
+			Word:      existing.WordTextSnapshot,
+			StartedAt: existing.StartedAt,
+		}, nil
+	}
+	if !errors.Is(err, data.ErrRecordNotFound) {
+		return nil, classifyPersistenceError("find game round", err)
 	}
 
 	startedAt := time.Now()
@@ -180,7 +229,7 @@ func (s *gameLifecycleService) StartRound(
 			continue
 		}
 		if !errors.Is(err, data.ErrRecordNotFound) {
-			return nil, fmt.Errorf("find game participant: %w", err)
+			return nil, classifyPersistenceError("find game participant", err)
 		}
 
 		participant := &data.GameParticipant{
@@ -196,7 +245,7 @@ func (s *gameLifecycleService) StartRound(
 			principal,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("insert game participant: %w", err)
+			return nil, classifyPersistenceError("insert game participant", err)
 		}
 	}
 
@@ -207,16 +256,20 @@ func (s *gameLifecycleService) StartRound(
 		&request.Drawer,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("resolve drawer participant: %w", err)
+		return nil, classifyPersistenceError("resolve drawer participant", err)
 	}
 
-	word, err := s.models.Words.GetRandomForPackWithTx(
+	word, err := s.models.Words.GetRandomForGameWithTx(
 		ctx,
 		tx,
 		game.WordPackID,
+		game.ID,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("select round word: %w", err)
+		if errors.Is(err, data.ErrRecordNotFound) {
+			return nil, nonRetryableError("word pack %s has no words", game.WordPackID)
+		}
+		return nil, classifyPersistenceError("select round word", err)
 	}
 
 	gameRound := &data.GameRound{
@@ -231,7 +284,7 @@ func (s *gameLifecycleService) StartRound(
 	}
 	_, err = s.models.GameRounds.InsertWithTx(ctx, tx, gameRound)
 	if err != nil {
-		return nil, fmt.Errorf("insert game round: %w", err)
+		return nil, classifyPersistenceError("insert game round", err)
 	}
 
 	if err = tx.Commit(ctx); err != nil {
@@ -243,6 +296,7 @@ func (s *gameLifecycleService) StartRound(
 		StartedAt: startedAt,
 	}, nil
 }
+
 func (s *gameLifecycleService) EndRound(
 	ctx context.Context,
 	request realtime.RoundEndRequest,
@@ -258,14 +312,31 @@ func (s *gameLifecycleService) EndRound(
 		endedAt = time.Now()
 	}
 
-	gameRound, err := s.models.GameRounds.CompleteActiveForRoom(
-		ctx,
-		tx,
-		request.RoomCode,
-		endedAt,
-	)
+	game, err := s.lockGame(ctx, tx, request.GameID, request.RoomCode)
 	if err != nil {
-		return fmt.Errorf("complete active round: %w", err)
+		return err
+	}
+	gameRound, err := s.models.GameRounds.GetForUpdateWithTx(ctx, tx, game.ID, request.RoundNumber)
+	if err != nil {
+		if errors.Is(err, data.ErrRecordNotFound) {
+			return nonRetryableError("round %d was never started", request.RoundNumber)
+		}
+		return classifyPersistenceError("find round to end", err)
+	}
+	switch gameRound.Status {
+	case "started":
+	case "completed":
+		// The scores were saved in the same transaction as the status.
+		return nil
+	default:
+		return nonRetryableError(
+			"cannot end round %d in status %q",
+			request.RoundNumber,
+			gameRound.Status,
+		)
+	}
+	if err := s.models.GameRounds.CompleteWithTx(ctx, tx, gameRound.ID, endedAt); err != nil {
+		return classifyPersistenceError("complete round", err)
 	}
 
 	for i := range request.Scores {
@@ -276,20 +347,28 @@ func (s *gameLifecycleService) EndRound(
 			gameRound.GameID,
 			&score.Principal,
 		)
+		if errors.Is(err, data.ErrRecordNotFound) {
+			logSkippedScore("round", game.ID, score.Principal)
+			continue
+		}
 		if err != nil {
-			return fmt.Errorf("resolve score participant: %w", err)
+			return classifyPersistenceError("resolve score participant", err)
 		}
 
+		reason := "correct_guess"
+		if score.IsDrawer {
+			reason = "drawer_bonus"
+		}
 		roundScore := &data.RoundScore{
 			RoundID:       gameRound.ID,
 			ParticipantID: participantID,
 			PointsEarned:  score.Points,
-			ScoreReason:   "correct_guess",
+			ScoreReason:   reason,
 			AwardedAt:     endedAt,
 		}
 		_, err = s.models.RoundScores.InsertWithTx(ctx, tx, roundScore)
 		if err != nil {
-			return fmt.Errorf("insert round score: %w", err)
+			return classifyPersistenceError("insert round score", err)
 		}
 	}
 
@@ -305,27 +384,27 @@ func (s *gameLifecycleService) EndGame(
 	request realtime.GameEndRequest,
 ) (*realtime.GameEndResult, error) {
 	if request.GameID == uuid.Nil {
-		return nil, nonRetryableGameEndError("game ID is required")
+		return nil, nonRetryableError("game ID is required")
 	}
 	if request.RoomCode == "" {
-		return nil, nonRetryableGameEndError("room code is required")
+		return nil, nonRetryableError("room code is required")
 	}
 	if len(request.Scores) == 0 {
-		return nil, nonRetryableGameEndError("at least one final score is required")
+		return nil, nonRetryableError("at least one final score is required")
 	}
 	scores := append([]realtime.PlayerFinalScore(nil), request.Scores...)
 	seenPrincipals := make(map[string]struct{}, len(scores))
 	for i := range scores {
 		principal := scores[i].Principal
 		if principal.ID() == uuid.Nil {
-			return nil, nonRetryableGameEndError(
+			return nil, nonRetryableError(
 				"final score %d has an invalid principal",
 				i,
 			)
 		}
 		key := fmt.Sprintf("%s:%s", principal.Type, principal.ID())
 		if _, exists := seenPrincipals[key]; exists {
-			return nil, nonRetryableGameEndError(
+			return nil, nonRetryableError(
 				"duplicate final score for principal %s",
 				key,
 			)
@@ -347,29 +426,20 @@ func (s *gameLifecycleService) EndGame(
 		return nil, fmt.Errorf("begin game-end transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	game, err := s.models.Games.GetByIDForUpdate(ctx, tx, request.GameID)
+	game, err := s.lockGame(ctx, tx, request.GameID, request.RoomCode)
 	if err != nil {
-		if errors.Is(err, data.ErrRecordNotFound) {
-			return nil, nonRetryableGameEndError("game %s was not found", request.GameID)
-		}
-		return nil, classifyGameEndPersistenceError("get game for update", err)
-	}
-	if game.RoomCode != request.RoomCode {
-		return nil, nonRetryableGameEndError(
-			"game does not belong to room %q",
-			request.RoomCode,
-		)
+		return nil, err
 	}
 	if game.Status == "completed" {
 		finalScores, err := s.models.GameFinalScores.GetAllForGameWithTx(ctx, tx, game.ID)
 		if err != nil {
-			return nil, classifyGameEndPersistenceError(
+			return nil, classifyPersistenceError(
 				"get completed game final scores",
 				err,
 			)
 		}
 		if len(finalScores) == 0 {
-			return nil, nonRetryableGameEndError(
+			return nil, nonRetryableError(
 				"completed game %s has no final scores",
 				game.ID,
 			)
@@ -380,7 +450,7 @@ func (s *gameLifecycleService) EndGame(
 		}, nil
 	}
 	if game.Status != "started" {
-		return nil, nonRetryableGameEndError(
+		return nil, nonRetryableError(
 			"cannot complete game in status %q",
 			game.Status,
 		)
@@ -397,13 +467,11 @@ func (s *gameLifecycleService) EndGame(
 		)
 		if err != nil {
 			if errors.Is(err, data.ErrRecordNotFound) {
-				return nil, nonRetryableGameEndError(
-					"final-score participant %s is not part of game %s",
-					score.Principal.ID(),
-					game.ID,
-				)
+				// One stray score must not cost everyone else the game.
+				logSkippedScore("final", game.ID, score.Principal)
+				continue
 			}
-			return nil, classifyGameEndPersistenceError(
+			return nil, classifyPersistenceError(
 				"resolve final-score participant",
 				err,
 			)
@@ -413,9 +481,12 @@ func (s *gameLifecycleService) EndGame(
 			GameID:        game.ID,
 			ParticipantID: participantID,
 			FinalScore:    score.Points,
-			FinalRank:     i + 1,
-			IsWinner:      i == 0,
+			FinalRank:     len(finalScores) + 1,
+			IsWinner:      len(finalScores) == 0,
 		})
+	}
+	if len(finalScores) == 0 {
+		return nil, nonRetryableError("no final score belongs to a participant of game %s", game.ID)
 	}
 
 	finalScores, err = s.models.GameFinalScores.InsertManyWithTx(
@@ -424,19 +495,19 @@ func (s *gameLifecycleService) EndGame(
 		finalScores,
 	)
 	if err != nil {
-		return nil, classifyGameEndPersistenceError("insert game final scores", err)
+		return nil, classifyPersistenceError("insert game final scores", err)
 	}
 
 	endedAt := time.Now()
 	game, err = s.models.Games.CompleteWithTx(ctx, tx, game.ID, endedAt)
 	if err != nil {
 		if errors.Is(err, data.ErrRecordNotFound) {
-			return nil, nonRetryableGameEndError(
+			return nil, nonRetryableError(
 				"game %s is no longer startable",
 				game.ID,
 			)
 		}
-		return nil, classifyGameEndPersistenceError("complete game", err)
+		return nil, classifyPersistenceError("complete game", err)
 	}
 
 	if err = tx.Commit(ctx); err != nil {
@@ -449,21 +520,97 @@ func (s *gameLifecycleService) EndGame(
 	}, nil
 }
 
-func nonRetryableGameEndError(format string, args ...any) error {
+func (s *gameLifecycleService) AbandonGame(
+	ctx context.Context,
+	request realtime.GameAbandonRequest,
+) error {
+	tx, err := s.models.BeginTransaction(ctx)
+	if err != nil {
+		return fmt.Errorf("begin game-abandon transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	game, err := s.lockGame(ctx, tx, request.GameID, request.RoomCode)
+	if err != nil {
+		return err
+	}
+	if game.Status != "started" {
+		return nil
+	}
+	endedAt := time.Now()
+	if err := s.models.GameRounds.AbandonActiveForGameWithTx(ctx, tx, game.ID, endedAt); err != nil {
+		return classifyPersistenceError("abandon active round", err)
+	}
+	if err := s.models.Games.AbandonWithTx(ctx, tx, game.ID, endedAt); err != nil {
+		return classifyPersistenceError("abandon game", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit game-abandon transaction: %w", err)
+	}
+	return nil
+}
+
+// lockGame locks the game row, so saves of one game never overlap.
+func (s *gameLifecycleService) lockGame(
+	ctx context.Context,
+	tx pgx.Tx,
+	gameID uuid.UUID,
+	roomCode string,
+) (*data.Game, error) {
+	game, err := s.models.Games.GetByIDForUpdate(ctx, tx, gameID)
+	if err != nil {
+		if errors.Is(err, data.ErrRecordNotFound) {
+			return nil, nonRetryableError("game %s was not found", gameID)
+		}
+		return nil, classifyPersistenceError("get game for update", err)
+	}
+	if game.RoomCode != roomCode {
+		return nil, nonRetryableError("game does not belong to room %q", roomCode)
+	}
+	return game, nil
+}
+
+func (s *gameLifecycleService) lockStartedGame(
+	ctx context.Context,
+	tx pgx.Tx,
+	gameID uuid.UUID,
+	roomCode string,
+) (*data.Game, error) {
+	game, err := s.lockGame(ctx, tx, gameID, roomCode)
+	if err != nil {
+		return nil, err
+	}
+	if game.Status != "started" {
+		return nil, nonRetryableError("game %s is in status %q", game.ID, game.Status)
+	}
+	return game, nil
+}
+
+func logSkippedScore(kind string, gameID uuid.UUID, principal data.Principal) {
+	slog.Warn(
+		"skipped score of a non-participant",
+		"kind", kind,
+		"game_id", gameID,
+		"principal_type", principal.Type,
+		"principal_id", principal.ID(),
+	)
+}
+
+func nonRetryableError(format string, args ...any) error {
 	return fmt.Errorf(
 		"%w: %s",
-		realtime.ErrGameEndNotRetryable,
+		realtime.ErrSaveNotRetryable,
 		fmt.Sprintf(format, args...),
 	)
 }
 
-func classifyGameEndPersistenceError(operation string, err error) error {
+func classifyPersistenceError(operation string, err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) &&
 		(strings.HasPrefix(pgErr.Code, "22") ||
 			strings.HasPrefix(pgErr.Code, "23") ||
 			strings.HasPrefix(pgErr.Code, "42")) {
-		return nonRetryableGameEndError("%s: %v", operation, err)
+		return nonRetryableError("%s: %v", operation, err)
 	}
 	return fmt.Errorf("%s: %w", operation, err)
 }

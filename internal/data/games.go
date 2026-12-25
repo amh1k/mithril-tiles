@@ -145,47 +145,49 @@ func (m *GameModel) CompleteWithTx(
 	return game, nil
 }
 
-func (m *GameModel) GetActiveForRoomWithTx(
+// AbandonWithTx closes a started game that cannot be completed.
+func (m *GameModel) AbandonWithTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	roomCode string,
-) (*Game, error) {
-	query := `
-	SELECT
-		id,
-		room_code,
-		host_participant_id,
-		word_pack_id,
-		status,
-		settings_snapshot,
-		started_at,
-		ended_at,
-		created_at
-	FROM games
-	WHERE room_code = $1 AND status = 'started'
-	ORDER BY started_at DESC
-	LIMIT 1`
+	gameID uuid.UUID,
+	endedAt time.Time,
+) error {
+	const query = `
+	UPDATE games
+	SET status = 'abandoned',
+		ended_at = GREATEST($1, started_at)
+	WHERE id = $2
+		AND status = 'started'`
 
-	game := &Game{}
-	err := tx.QueryRow(ctx, query, roomCode).Scan(
-		&game.ID,
-		&game.RoomCode,
-		&game.HostParticipantID,
-		&game.WordPackID,
-		&game.Status,
-		&game.SettingsSnapshot,
-		&game.StartedAt,
-		&game.EndedAt,
-		&game.CreatedAt,
+	_, err := tx.Exec(ctx, query, endedAt, gameID)
+	return err
+}
+
+// AbandonStaleGames closes games, with their active rounds, that started longer
+// ago than any game can last. Their server stopped without closing them. It
+// returns the number of closed games and is safe to run at any time.
+func (m *GameModel) AbandonStaleGames(ctx context.Context, olderThan time.Duration) (int, error) {
+	const query = `
+	WITH stale AS (
+		UPDATE games
+		SET status = 'abandoned',
+			ended_at = GREATEST(now(), started_at)
+		WHERE status = 'started'
+			AND started_at < $1
+		RETURNING id
+	), stale_rounds AS (
+		UPDATE game_rounds
+		SET status = 'abandoned',
+			ended_at = GREATEST(now(), game_rounds.started_at)
+		FROM stale
+		WHERE game_rounds.game_id = stale.id
+			AND game_rounds.status = 'started'
 	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrRecordNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
+	SELECT count(*) FROM stale`
 
-	return game, nil
+	var abandoned int
+	err := m.DB.QueryRow(ctx, query, time.Now().Add(-olderThan)).Scan(&abandoned)
+	return abandoned, err
 }
 
 func (m *GameModel) InsertWithTx(
@@ -228,60 +230,6 @@ func (m *GameModel) InsertWithTx(
 		game.StartedAt,
 		game.EndedAt,
 	).Scan(
-		&game.ID,
-		&game.RoomCode,
-		&game.HostParticipantID,
-		&game.WordPackID,
-		&game.Status,
-		&game.SettingsSnapshot,
-		&game.StartedAt,
-		&game.EndedAt,
-		&game.CreatedAt,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	return game, nil
-}
-
-func (m *GameModel) Insert(game *Game) (*Game, error) {
-	query := `
-	INSERT INTO games (
-		room_code,
-		host_participant_id,
-		word_pack_id,
-		status,
-		settings_snapshot,
-		started_at,
-		ended_at
-	)
-	VALUES ($1, $2, $3, $4, $5, $6, $7)
-	RETURNING
-		id,
-		room_code,
-		host_participant_id,
-		word_pack_id,
-		status,
-		settings_snapshot,
-		started_at,
-		ended_at,
-		created_at`
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	args := []any{
-		game.RoomCode,
-		game.HostParticipantID,
-		game.WordPackID,
-		game.Status,
-		game.SettingsSnapshot,
-		game.StartedAt,
-		game.EndedAt,
-	}
-
-	err := m.DB.QueryRow(ctx, query, args...).Scan(
 		&game.ID,
 		&game.RoomCode,
 		&game.HostParticipantID,

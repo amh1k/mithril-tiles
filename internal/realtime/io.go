@@ -3,12 +3,14 @@ package realtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 	"mithrilTiles.abdulmoiz.net/internal/data"
 )
@@ -17,11 +19,35 @@ import (
 //   -H "Content-Type: application/json" \
 //   -d '{"display_name":"Player One"}'
 
+var (
+	errPlayerQuit      = errors.New("player quit")
+	errSessionReplaced = errors.New("session replaced")
+)
+
 type IncomingEvent struct {
 	Type string          `json:"type"`
 	Data json.RawMessage `json:"data"`
 }
 
+// ServePlayer connects a player to the room obtained for them. If that room
+// closed because it was still empty, they join a new one with the same code.
+func (rm *RoomManager) ServePlayer(ctx context.Context, conn *websocket.Conn, room *Room, principal *data.Principal) {
+	if servePlayer(ctx, conn, room, principal) {
+		return
+	}
+	room, err := rm.GetOrCreateRoom(room.roomCode, *principal)
+	if errors.Is(err, ErrShuttingDown) {
+		conn.Close(websocket.StatusServiceRestart, "service restart")
+		return
+	}
+	if err != nil {
+		conn.Close(websocket.StatusTryAgainLater, "room unavailable")
+		return
+	}
+	HandlePlayer(conn, room, principal, ctx)
+}
+
+// HandlePlayer runs a player's connection until it ends.
 func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, ctx context.Context) {
 	if conn == nil || room == nil || principal == nil || !principal.IsAuthenticated() {
 		if conn != nil {
@@ -29,91 +55,150 @@ func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, c
 		}
 		return
 	}
+	if !servePlayer(ctx, conn, room, principal) {
+		conn.Close(closeRoomClosed, "room closed")
+	}
+}
 
+// servePlayer returns false, with the connection still open, if the room closed
+// for being empty before the player got a seat.
+func servePlayer(ctx context.Context, conn *websocket.Conn, room *Room, principal *data.Principal) (served bool) {
+	room.connections.Add(1)
+	defer room.connections.Add(-1)
 	connectionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	player := &Player{
-		Conn:           conn,
-		Principal:      *principal,
-		Outgoing:       make(chan string, 10),
-		LastActive:     time.Now(),
-		ReconnectToken: uuid.NewString(),
-		cancel:         cancel,
-		Type:           humanPlayer,
+		Conn:       conn,
+		Principal:  *principal,
+		Outgoing:   make(chan string, outgoingQueueSize),
+		LastActive: time.Now(),
+		cancel:     cancel,
+		Type:       humanPlayer,
 	}
 
+	served = true
+	status, reason := websocket.StatusNormalClosure, "connection closed"
+	roomClosed := func() {
+		served = !room.closedEmpty.Load()
+		status, reason = room.closeStatus()
+	}
 	defer func() {
-		status := websocket.StatusNormalClosure
-		reason := "connection closed"
 		if recovered := recover(); recovered != nil {
-			fmt.Printf("panic in HandlePlayer: %v\n", recovered)
-			status = websocket.StatusInternalError
-			reason = "internal server error"
+			slog.Error("connection panicked", "room_code", room.roomCode, "panic", recovered, "stack", string(debug.Stack()))
+			served = true
+			status, reason = websocket.StatusInternalError, "internal server error"
 		}
-		conn.Close(status, reason)
+		if served {
+			conn.Close(status, reason)
+		}
 	}()
-	username := principal.DisplayName()
+	username := player.name()
 
-	welcomeMessage := buildWelcomeMessage(username)
-	if err := conn.Write(connectionCtx, websocket.MessageText, []byte(welcomeMessage)); err != nil {
+	if err := player.write(connectionCtx, buildWelcomeMessage(username), room.settings.WriteTimeout); err != nil {
 		return
 	}
 	joinResult := make(chan error, 1)
-	select {
-	case room.join <- joinRequest{player: player, result: joinResult}:
-	case <-connectionCtx.Done():
-		return
-	case <-room.done:
+	if err := deliver(connectionCtx, room, room.join, joinRequest{player: player, result: joinResult}); err != nil {
+		if errors.Is(err, ErrRoomClosed) {
+			roomClosed()
+		}
 		return
 	}
+	// The room may seat the player from here on, even if this connection is
+	// already gone, so it must always be told about the end of it.
+	defer player.unregister(room)
+
 	select {
 	case err := <-joinResult:
+		switch {
+		case errors.Is(err, ErrRoomFull):
+			status, reason = closeRoomFull, "room full"
+		case errors.Is(err, ErrRoomClosed):
+			roomClosed()
+		}
 		if err != nil {
 			return
 		}
 	case <-connectionCtx.Done():
 		return
 	case <-room.done:
+		roomClosed()
 		return
 	}
-	select {
-	case room.snapshot <- struct{}{}:
-	case <-connectionCtx.Done():
-		return
-	case <-room.done:
-		return
-	}
-	defer func() {
-		player.unregister(room)
-	}()
 
 	group, groupCtx := errgroup.WithContext(connectionCtx)
 	group.Go(func() error {
 		return readMessages(player, room, username, groupCtx)
 	})
 	group.Go(func() error {
-		return writeMessages(player, groupCtx, username)
+		return writeMessages(groupCtx, player, room)
+	})
+	group.Go(func() error {
+		return keepAlive(player, groupCtx, room.settings.PingInterval, room.settings.PingTimeout)
 	})
 	group.Go(func() error {
 		select {
 		case <-groupCtx.Done():
-
 			return groupCtx.Err()
 		case <-room.done:
-			return fmt.Errorf("room closed")
+			// Close before the group is canceled, which would cut the connection.
+			conn.Close(room.closeStatus())
+			return ErrRoomClosed
 		}
 	})
 
 	_ = group.Wait()
-	room.updateSessionActivity(username)
+	return
+}
+
+// deliver hands a value to the room loop, giving up if either side is gone.
+func deliver[T any](ctx context.Context, room *Room, channel chan<- T, value T) error {
+	select {
+	case channel <- value:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-room.done:
+		return ErrRoomClosed
+	}
+}
+
+// keepAlive ends the connection when the client stops answering pings. The
+// reader has to be running, because it processes the answers.
+func keepAlive(player *Player, ctx context.Context, interval, timeout time.Duration) error {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+		pingCtx, cancel := context.WithTimeout(ctx, timeout)
+		err := player.Conn.Ping(pingCtx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("ping %s: %w", player.Principal.DisplayName(), err)
+		}
+		player.markActive()
+	}
+}
+
+func (p *Player) write(ctx context.Context, message string, timeout time.Duration) error {
+	writeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return p.Conn.Write(writeCtx, websocket.MessageText, []byte(message))
 }
 
 func buildWelcomeMessage(username string) string {
-	msg := fmt.Sprintf("Welcome, %s!\n", username)
-	return msg
+	return fmt.Sprintf("Welcome, %s!\n", username)
 }
 
+// readMessages must not take room.mu: a room that panicked may never release it.
+//
+// Chat and guesses that were read are handed over even if the connection ends
+// meanwhile. The room learns about the end afterwards, so they still count.
 func readMessages(player *Player, room *Room, username string, ctx context.Context) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -121,10 +206,19 @@ func readMessages(player *Player, room *Room, username string, ctx context.Conte
 		}
 	}()
 
+	player.Conn.SetReadLimit(maxIncomingBytes)
+	limits := newMessageLimits()
 	for {
 		_, data, err := player.Conn.Read(ctx)
 		if err != nil {
 			return err
+		}
+		if !limits.total.Allow() {
+			player.closeWith(websocket.StatusPolicyViolation, "too many messages")
+			return errFlooding
+		}
+		if player.replaced.Load() {
+			return errSessionReplaced
 		}
 		var event IncomingEvent
 		if err := json.Unmarshal(data, &event); err != nil {
@@ -137,49 +231,45 @@ func readMessages(player *Player, room *Room, username string, ctx context.Conte
 				continue
 			}
 			player.markActive()
-			message = strings.TrimSpace(message)
-
-			if message == "" {
+			message = cleanText(message)
+			if message == "" || !player.acceptChat(limits, message) {
 				continue
 			}
 			player.Mu.Lock()
 			player.MessagesRecv++
 			player.Mu.Unlock()
 			if strings.HasPrefix(message, "/") {
-
-				handleCommand(player, room, message)
+				if err := handleCommand(ctx, player, room, message); err != nil {
+					return err
+				}
 				continue
 			}
-			formatted := fmt.Sprintf("[%s]: %s\n", username, message)
-			room.broadcast <- formatted
+			if err := deliver(context.WithoutCancel(ctx), room, room.chat, ChatMessage{from: player, text: message}); err != nil {
+				return err
+			}
 
 		case "draw_stroke":
 			var stroke DrawStroke
-			if err := json.Unmarshal(event.Data, &stroke); err != nil {
+			if !limits.strokes.Allow() || json.Unmarshal(event.Data, &stroke) != nil || !stroke.valid() {
 				continue
 			}
-			room.mu.Lock()
-			if room.RoundState == RoundStateIdle {
-				room.mu.Unlock()
-				return nil
-
-			}
-			room.mu.Unlock()
-
+			player.markActive()
 			stroke.ActorID = player.Principal.ID()
-			stroke.From = player.Principal.DisplayName()
+			stroke.From = player.name()
 			stroke.RoomCode = room.roomCode
-			room.drawStroke <- stroke
+			if err := deliver(ctx, room, room.drawStroke, stroke); err != nil {
+				return err
+			}
 
 		}
 
 	}
 }
 
-func writeMessages(player *Player, ctx context.Context, username string) (err error) {
+func writeMessages(ctx context.Context, player *Player, room *Room) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("panic in writeMessages for %s: %v", username, recovered)
+			err = fmt.Errorf("panic in writeMessages for %s: %v", player.name(), recovered)
 		}
 	}()
 
@@ -187,148 +277,15 @@ func writeMessages(player *Player, ctx context.Context, username string) (err er
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case message, ok := <-player.Outgoing:
-			if !ok {
-				return nil
+		case message := <-player.Outgoing:
+			if err := player.write(ctx, message, room.settings.WriteTimeout); err != nil {
+				return fmt.Errorf("write message for %s: %w", player.name(), err)
 			}
-			if err := player.Conn.Write(ctx, websocket.MessageText, []byte(message)); err != nil {
-				return fmt.Errorf("write message for %s: %w", username, err)
-			}
-		}
-	}
-}
-
-func handleCommand(player *Player, room *Room, command string) {
-	// fmt.Println("handle command check")
-	parts := strings.Fields(command)
-	if len(parts) == 0 {
-		return
-	}
-
-	switch parts[0] {
-	case "/players":
-		room.listPlayers <- player
-
-	case "/stats":
-		player.Mu.Lock()
-		stats := fmt.Sprintf("Your Stats:\n")
-		stats += fmt.Sprintf("  Messages sent: %d\n", player.MessagesSent)
-		stats += fmt.Sprintf("  Messages received: %d\n", player.MessagesRecv)
-		stats += fmt.Sprintf("  Last active: %s ago\n",
-			time.Since(player.LastActive).Round(time.Second))
-		player.Mu.Unlock()
-
-		select {
-		case player.Outgoing <- stats:
-		default:
-		}
-
-	case "/msg":
-		if len(parts) < 3 {
-			select {
-			case player.Outgoing <- "Usage: /msg <username> <message>\n":
-			default:
-			}
-			return
-		}
-
-		targetUsername := parts[1]
-		messageText := strings.Join(parts[2:], " ")
-
-		targetplayer, err := room.findPlayerByUsername(targetUsername)
-		if err != nil {
-			select {
-			case player.Outgoing <- fmt.Sprintf("User '%s' not found\n", targetUsername):
-			default:
-			}
-			return
-		}
-
-		privateMsg := fmt.Sprintf("[From %s]: %s\n", player.Principal.DisplayName(), messageText)
-		select {
-		case targetplayer.Outgoing <- privateMsg:
-		default:
-			select {
-			case player.Outgoing <- fmt.Sprintf("%s's inbox is full\n", targetUsername):
-			default:
-			}
-			return
-		}
-
-		select {
-		case player.Outgoing <- fmt.Sprintf("Message sent to %s\n", targetUsername):
-		default:
-		}
-
-	case "/history":
-		count := 20
-		if len(parts) > 1 {
-			if _, err := fmt.Sscanf(parts[1], "%d", &count); err != nil {
-				select {
-				case player.Outgoing <- "Usage: /history [count]\n":
-				default:
+			if player.needsCanvas.Load() && len(player.Outgoing) == 0 {
+				if err := deliver(ctx, room, room.skippedStrokes, player); err != nil {
+					return err
 				}
-				return
 			}
-		}
-		if count > 100 {
-			count = 100
-		}
-		room.sendHistory(player, count)
-
-	case "/token":
-		room.sessionsMu.Lock()
-		session := room.sessions[player.Principal.DisplayName()]
-		room.sessionsMu.Unlock()
-
-		if session != nil {
-			msg := fmt.Sprintf("Your reconnect token:\n")
-			msg += fmt.Sprintf("   reconnect:%s:%s\n", player.Principal.DisplayName(), session.ReconnectToken)
-			select {
-			case player.Outgoing <- msg:
-			default:
-			}
-		}
-
-	case "/quit":
-		announcement := fmt.Sprintf("%s left the chat\n", player.Principal.DisplayName())
-		room.broadcast <- announcement
-
-		select {
-		case player.Outgoing <- "Goodbye!\n":
-		default:
-		}
-
-		time.Sleep(100 * time.Millisecond)
-		player.Conn.Close(websocket.StatusGoingAway, "player wants to quit")
-
-	case "/guess":
-		if len(parts) < 2 {
-			select {
-			case player.Outgoing <- "Usage: /guess <word>\n":
-			default:
-			}
-			return
-		}
-		room.mu.Lock()
-		gameID := room.gameID
-		roundNo := room.currentRoundNo
-		room.mu.Unlock()
-		if err := room.SubmitGuess(context.Background(), SubmitGuessCommand{
-			ParticipantID: player.Principal.ID(),
-			Text:          strings.Join(parts[1:], " "),
-			GameID:        gameID,
-			RoundNo:       roundNo,
-		}); err != nil {
-			select {
-			case player.Outgoing <- "Unable to submit guess":
-			default:
-			}
-		}
-	default:
-		select {
-		case player.Outgoing <- fmt.Sprintf("Unknown: %s\n", parts[0]):
-		default:
 		}
 	}
 }

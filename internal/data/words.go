@@ -30,20 +30,30 @@ type Word struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
-func (m WordModel) GetRandomForPackWithTx(
+// GetRandomForGameWithTx picks a word the game has not used yet. It repeats a
+// word only if the pack has no others. A new game has no ID yet: pass uuid.Nil.
+func (m WordModel) GetRandomForGameWithTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	wordPackID uuid.UUID,
+	gameID uuid.UUID,
 ) (*Word, error) {
 	query := `
 	SELECT id, word_pack_id, text, difficulty, created_at
 	FROM words
 	WHERE word_pack_id = $1
-	ORDER BY random()
+	ORDER BY
+		EXISTS (
+			SELECT 1
+			FROM game_rounds
+			WHERE game_rounds.game_id = $2
+				AND game_rounds.word_id = words.id
+		),
+		random()
 	LIMIT 1`
 
 	word := &Word{}
-	err := tx.QueryRow(ctx, query, wordPackID).Scan(
+	err := tx.QueryRow(ctx, query, wordPackID, gameID).Scan(
 		&word.ID,
 		&word.WordPackID,
 		&word.Text,
@@ -58,6 +68,31 @@ func (m WordModel) GetRandomForPackWithTx(
 	}
 
 	return word, nil
+}
+
+// GetTextsWithTx returns up to limit words of a pack in random order.
+func (m WordModel) GetTextsWithTx(ctx context.Context, tx pgx.Tx, wordPackID uuid.UUID, limit int) ([]string, error) {
+	const query = `SELECT text FROM words WHERE word_pack_id = $1 ORDER BY random() LIMIT $2`
+
+	rows, err := tx.Query(ctx, query, wordPackID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// IsPackActiveWithTx reports whether a word pack exists and may be used for a
+// new game.
+func (m WordModel) IsPackActiveWithTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	wordPackID uuid.UUID,
+) (bool, error) {
+	const query = `SELECT EXISTS (SELECT 1 FROM word_packs WHERE id = $1 AND is_active)`
+
+	var active bool
+	err := tx.QueryRow(ctx, query, wordPackID).Scan(&active)
+	return active, err
 }
 
 func ValidateWord(v *validator.Validator, word *Word) {

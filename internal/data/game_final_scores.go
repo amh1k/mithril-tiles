@@ -87,34 +87,6 @@ func (m *GameFinalScoreModel) InsertManyWithTx(
 	return inserted, nil
 }
 
-func (m *GameFinalScoreModel) Insert(gameFinalScore *GameFinalScore) (*GameFinalScore, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	err := m.DB.QueryRow(
-		ctx,
-		insertGameFinalScoreQuery,
-		gameFinalScore.GameID,
-		gameFinalScore.ParticipantID,
-		gameFinalScore.FinalScore,
-		gameFinalScore.FinalRank,
-		gameFinalScore.IsWinner,
-	).Scan(
-		&gameFinalScore.ID,
-		&gameFinalScore.GameID,
-		&gameFinalScore.ParticipantID,
-		&gameFinalScore.FinalScore,
-		&gameFinalScore.FinalRank,
-		&gameFinalScore.IsWinner,
-		&gameFinalScore.CreatedAt,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	return gameFinalScore, nil
-}
-
 func (m *GameFinalScoreModel) GetAllForGame(
 	ctx context.Context,
 	gameID uuid.UUID,

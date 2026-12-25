@@ -16,7 +16,7 @@ func TestEndGameValidationErrorIsNotRetryable(t *testing.T) {
 	service := newGameLifecycleService(data.Models{})
 
 	_, err := service.EndGame(context.Background(), realtime.GameEndRequest{})
-	if !errors.Is(err, realtime.ErrGameEndNotRetryable) {
+	if !errors.Is(err, realtime.ErrSaveNotRetryable) {
 		t.Fatalf("expected non-retryable validation error, got %v", err)
 	}
 }

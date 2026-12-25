@@ -25,7 +25,6 @@ func (app *application) routes() http.Handler {
 	router.HandlerFunc(http.MethodPatch, "/v1/words/:id", app.requireRegisteredUser(app.requireAdminUser(app.updateWordHandler)))
 	router.HandlerFunc(http.MethodPost, "/v1/words/:id", app.requireRegisteredUser(app.requireAdminUser(app.createWordHandler)))
 	router.HandlerFunc(http.MethodDelete, "/v1/words/:id", app.requireRegisteredUser(app.requireAdminUser(app.deleteWordHandler)))
-	router.HandlerFunc(http.MethodPost, "/v1/rooms/:roomID", app.requireAuthenticatedPrincipal(app.createGameHandler))
 	router.HandlerFunc(http.MethodPost, "/v1/rooms/:roomID/start", app.requireAuthenticatedPrincipal(app.handleStartGame))
 	router.HandlerFunc(http.MethodPost, "/v1/rooms/:roomID/ws-ticket", app.requireAuthenticatedPrincipal(app.createWebSocketTicketHandler))
 	router.HandlerFunc(http.MethodGet, "/v1.rooms/gameFinalScore/:id", app.requireAuthenticatedPrincipal(app.getGameFinalScoresByGameId))

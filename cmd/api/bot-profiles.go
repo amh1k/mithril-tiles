@@ -1,13 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/julienschmidt/httprouter"
 	"mithrilTiles.abdulmoiz.net/internal/data"
 	"mithrilTiles.abdulmoiz.net/internal/realtime"
 	"mithrilTiles.abdulmoiz.net/internal/validator"
@@ -173,116 +173,71 @@ func validateBotProfileInput(app *application, w http.ResponseWriter, r *http.Re
 }
 
 func (app *application) insertBotToRoom(w http.ResponseWriter, r *http.Request) {
-	params := httprouter.ParamsFromContext(r.Context())
-	roomID := params.ByName("roomID")
-	if roomID == "" {
-		app.badRequestResponse(w, r, errors.New("missing room id"))
+	room, botID, ok := app.readRoomBot(w, r)
+	if !ok {
 		return
 	}
-	if !app.ensureRoomCodePlayable(w, r, roomID) {
-		return
+	botProfile, err := app.models.BotProfile.GetActive(botID)
+	if errors.Is(err, data.ErrRecordNotFound) {
+		err = realtime.ErrBotUnavailable
 	}
-	room, err := app.roomManager.GetOrCreateRoom(roomID)
 	if err != nil {
-		app.serverErrorResponse(w, r, err)
+		app.roomErrorResponse(w, r, err)
 		return
 	}
-	var input struct {
-		ID uuid.UUID `json:"id"`
-		// Name          string    `json:"name"`
-		// Difficulty    string    `json:"difficulty"`
-		// BehaviorStyle string    `json:"behavior_style"`
-		// AvatarURL     *string   `json:"avatar_url,omitempty"`
-		// IsActive      bool      `json:"is_active"`
-		// CreatedAt     time.Time `json:"created_at"`
-		// UpdatedAt     time.Time `json:"updated_at"`
-
-	}
-	requestedBy := app.contextGetPrincipal(r).ID()
-	err = app.readJSON(w, r, &input)
-	if err != nil {
-		app.badRequestResponse(w, r, err)
+	ctx, cancel := context.WithTimeout(r.Context(), roomCommandTimeout)
+	defer cancel()
+	if err := room.AddBot(ctx, app.contextGetPrincipal(r).ID(), *botProfile); err != nil {
+		app.roomErrorResponse(w, r, err)
 		return
 	}
-	botProfile, err := app.models.BotProfile.GetActive(input.ID)
-	if err != nil {
-		app.serverErrorResponse(w, r, err)
-		return
-	}
-	errorChan := make(chan error, 10)
-	addBotCommand := realtime.AddBotCommand{
-		RequestedBy: requestedBy,
-		Profile:     *botProfile,
-		Result:      errorChan,
-	}
-	if err := room.AddToAddBotChannel(r.Context(), addBotCommand); err != nil {
-		app.serverErrorResponse(w, r, err)
-		return
-	}
-	select {
-	case errMsg := <-addBotCommand.Result:
-		if errMsg != nil {
-			app.serverErrorResponse(w, r, errMsg)
-			return
-		}
-	case <-r.Context().Done():
-		return
-	}
-	app.writeJSON(w, http.StatusOK, envelope{
-		"bot_profile": botProfile,
-	}, nil)
+	app.writeJSON(w, http.StatusOK, envelope{"bot_profile": botProfile}, nil)
 }
 
 func (app *application) deleteBotFromRoom(w http.ResponseWriter, r *http.Request) {
-	params := httprouter.ParamsFromContext(r.Context())
-	roomID := params.ByName("roomID")
-	if roomID == "" {
-		app.badRequestResponse(w, r, errors.New("missing room id"))
+	room, botID, ok := app.readRoomBot(w, r)
+	if !ok {
 		return
 	}
-	if !app.ensureRoomCodePlayable(w, r, roomID) {
-		return
+	botProfile, err := app.models.BotProfile.Get(botID)
+	if errors.Is(err, data.ErrRecordNotFound) {
+		err = realtime.ErrBotUnavailable
 	}
-	room, err := app.roomManager.GetOrCreateRoom(roomID)
 	if err != nil {
-		app.serverErrorResponse(w, r, err)
+		app.roomErrorResponse(w, r, err)
 		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), roomCommandTimeout)
+	defer cancel()
+	if err := room.RemoveBot(ctx, app.contextGetPrincipal(r).ID(), botID); err != nil {
+		app.roomErrorResponse(w, r, err)
+		return
+	}
+	app.writeJSON(w, http.StatusOK, envelope{"bot_profile": botProfile}, nil)
+}
+
+// readRoomBot reads which bot of which open room a request is about. If it
+// returns false, the response has been sent.
+func (app *application) readRoomBot(w http.ResponseWriter, r *http.Request) (*realtime.Room, uuid.UUID, bool) {
+	roomCode, ok := app.readRoomCode(w, r)
+	if !ok {
+		return nil, uuid.Nil, false
+	}
+	room, err := app.roomManager.FindRoom(roomCode)
+	if err != nil {
+		app.roomErrorResponse(w, r, err)
+		return nil, uuid.Nil, false
 	}
 	var input struct {
 		ID uuid.UUID `json:"id"`
 	}
-	requestedBy := app.contextGetPrincipal(r).ID()
-	err = app.readJSON(w, r, &input)
-	if err != nil {
-		app.badRequestResponse(w, r, err)
-		return
+	if err := app.readJSON(w, r, &input); err != nil {
+		app.errorResponse(w, r, http.StatusUnprocessableEntity, err.Error())
+		return nil, uuid.Nil, false
 	}
-	botProfile, err := app.models.BotProfile.Get(input.ID)
-	if err != nil {
-		app.serverErrorResponse(w, r, err)
-		return
+	if input.ID == uuid.Nil {
+		app.failedValidationResponse(w, r, map[string]string{"id": "must be provided"})
+		return nil, uuid.Nil, false
 	}
-	errorChan := make(chan error, 10)
-	removeBotCommand := realtime.RemoveBotCommand{
-		RequestedBy: requestedBy,
-		BotID:       botProfile.ID,
-		Result:      errorChan,
-	}
-	if err := room.AddToRemoveBotChannel(r.Context(), removeBotCommand); err != nil {
-		app.serverErrorResponse(w, r, err)
-		return
-	}
-	select {
-	case errMsg := <-removeBotCommand.Result:
-		if errMsg != nil {
-			app.serverErrorResponse(w, r, errMsg)
-			return
-		}
-	case <-r.Context().Done():
-		return
-	}
-	app.writeJSON(w, http.StatusOK, envelope{
-		"bot_profile": botProfile,
-	}, nil)
-
+	return room, input.ID, true
 }
