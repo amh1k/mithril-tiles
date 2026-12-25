@@ -47,3 +47,17 @@ it("keeps only the newest strokes of an endless drawing", () => {
   expect(store.getStrokes()).toHaveLength(10);
   expect(store.getStrokes()[0]).toEqual(stroke(0.4));
 });
+
+it("remembers the drawing that was cleared last, even if it was empty", () => {
+  const store = createStrokeStore();
+  store.replace([stroke(0.1)]);
+  store.append(stroke(0.2));
+  expect(store.getClearedStrokes()).toEqual([]);
+
+  store.replace([]);
+  expect(store.getStrokes()).toEqual([]);
+  expect(store.getClearedStrokes()).toEqual([stroke(0.1), stroke(0.2)]);
+
+  store.replace([]);
+  expect(store.getClearedStrokes()).toEqual([]);
+});

@@ -17,6 +17,11 @@ export type StrokeStoreEvent =
  */
 export type StrokeStore = {
   append: (stroke: DrawStroke) => void;
+  /**
+   * The drawing that the last clearing removed. The canvas empties as soon as a
+   * round ends, while the break still shows what was drawn.
+   */
+  getClearedStrokes: () => readonly DrawStroke[];
   getStrokes: () => readonly DrawStroke[];
   replace: (strokes: readonly DrawStroke[]) => void;
   /** Returns a function that ends the subscription. */
@@ -26,6 +31,7 @@ export type StrokeStore = {
 export function createStrokeStore(maxStrokes = MAX_STROKES): StrokeStore {
   const listeners = new Set<(event: StrokeStoreEvent) => void>();
   let strokes: DrawStroke[] = [];
+  let clearedStrokes: DrawStroke[] = [];
 
   function notify(event: StrokeStoreEvent) {
     for (const listener of listeners) {
@@ -42,8 +48,12 @@ export function createStrokeStore(maxStrokes = MAX_STROKES): StrokeStore {
       }
       notify({ stroke, type: "append" });
     },
+    getClearedStrokes: () => clearedStrokes,
     getStrokes: () => strokes,
     replace(nextStrokes) {
+      if (nextStrokes.length === 0) {
+        clearedStrokes = strokes;
+      }
       strokes = nextStrokes.slice(-maxStrokes);
       notify({ type: "replace" });
     },
