@@ -70,14 +70,15 @@ export function ChatPanel({
   const [chatDraft, setChatDraft] = useState("");
   const [guessDraft, setGuessDraft] = useState("");
   const [chosenMode, setChosenMode] = useState<MessageMode>("guess");
+  /** Set when a guess was typed into the chat, until the text or the round changes. */
+  const [isMisplacedGuess, setIsMisplacedGuess] = useState(false);
   const [draftRoundKey, setDraftRoundKey] = useState(roundKey);
   if (draftRoundKey !== roundKey) {
     setDraftRoundKey(roundKey);
     setGuessDraft("");
     setChosenMode("guess");
+    setIsMisplacedGuess(false);
   }
-  /** Set when a guess was typed into the chat, until the text changes. */
-  const [isMisplacedGuess, setIsMisplacedGuess] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const isActiveRound = phase === "active_round";
@@ -181,8 +182,9 @@ export function ChatPanel({
     inputRef.current?.focus({ preventScroll: true });
   }
 
-  const isWarning = isMisplacedGuess || (mode === "guess" && wrongGuess !== null);
-  const note = isMisplacedGuess
+  const isMisplaced = mode === "chat" && isMisplacedGuess;
+  const isWarning = isMisplaced || (mode === "guess" && wrongGuess !== null);
+  const note = isMisplaced
     ? canGuess
       ? "This is a guess, so it was not sent to the chat. Switch to Guess to send it."
       : isActiveRound && hasGuessed

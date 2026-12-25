@@ -47,6 +47,31 @@ describe("ChatPanel guessing", () => {
     expect(screen.getByLabelText("Your guess")).toHaveValue("");
   });
 
+  it("forgets the warning about a misplaced guess in the next round", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(panel({ phase: "round_cooldown" }));
+    await user.type(screen.getByLabelText("Chat message"), "/guess ring{Enter}");
+    expect(screen.getByRole("status")).toHaveTextContent("Not sent");
+
+    rerender(panel({ roundKey: "game:2" }));
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+
+    await user.click(screen.getByRole("button", { name: "Chat" }));
+    expect(screen.getByRole("status")).not.toHaveTextContent(/not sent/i);
+  });
+
+  it("shows the warning about a misplaced guess only in the chat", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(panel({ hasGuessed: true }));
+    await user.type(screen.getByLabelText("Chat message"), "/guess ring{Enter}");
+    expect(screen.getByRole("status")).toHaveTextContent("Not sent");
+
+    rerender(panel({ hasGuessed: false }));
+
+    expect(screen.getByLabelText("Your guess")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+  });
+
   it("does not send an empty guess", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn(() => true);
