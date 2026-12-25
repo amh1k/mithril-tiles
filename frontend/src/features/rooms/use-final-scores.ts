@@ -10,76 +10,71 @@ import {
 
 export type FinalScoresStatus = "idle" | "loading" | "ready" | "failed";
 
-/** Loads the final scores, with player names, once the game has ended. */
-export function useFinalScores(
-  gameId: string | null,
-  gameEndedAt: number | null,
-) {
-  const [finalScores, setFinalScores] = useState<ResolvedGameFinalScore[]>([]);
-  const [finalScoresStatus, setFinalScoresStatus] =
-    useState<FinalScoresStatus>("idle");
+type LoadedScores = {
+  request: string;
+  /** Null if loading failed. */
+  scores: ResolvedGameFinalScore[] | null;
+};
+
+/** Loads the final scores, with player names, once a completed game is given. */
+export function useFinalScores(completedGameId: string | null) {
+  const [attempt, setAttempt] = useState(1);
+  const [loaded, setLoaded] = useState<LoadedScores | null>(null);
+  const request =
+    completedGameId === null ? null : `${completedGameId}:${attempt}`;
 
   useEffect(() => {
-    if (gameEndedAt === null || gameId === null) {
+    if (completedGameId === null || request === null) {
       return;
     }
 
-    const endedGameId = gameId;
     const abortController = new AbortController();
+    const finishedRequest = request;
 
-    async function loadFinalScores() {
-      setFinalScoresStatus("loading");
-
-      try {
-        const response = await fetchFinalScores(
-          endedGameId,
-          abortController.signal,
-        );
-
-        if (abortController.signal.aborted) {
-          return;
-        }
-
-        const resolvedScores = await Promise.all(
-          response.game_final_scores.map(async (score) => {
-            try {
-              const scorePrincipal = await fetchParticipantPrincipal(
-                score.game_id,
-                score.participant_id,
-                abortController.signal,
-              );
-              return {
-                ...score,
-                principal: scorePrincipal,
-              };
-            } catch {
-              return {
-                ...score,
-                principal: null,
-              };
-            }
-          }),
-        );
-
-        if (abortController.signal.aborted) {
-          return;
-        }
-
-        setFinalScores(resolvedScores);
-        setFinalScoresStatus("ready");
-      } catch {
+    loadFinalScores(completedGameId, abortController.signal)
+      .catch(() => null)
+      .then((scores) => {
         if (!abortController.signal.aborted) {
-          setFinalScoresStatus("failed");
+          setLoaded({ request: finishedRequest, scores });
         }
-      }
-    }
-
-    void loadFinalScores();
+      });
 
     return () => {
       abortController.abort();
     };
-  }, [gameId, gameEndedAt]);
+  }, [completedGameId, request]);
 
-  return { finalScores, status: finalScoresStatus };
+  const current = loaded?.request === request ? loaded : null;
+  const status: FinalScoresStatus =
+    request === null
+      ? "idle"
+      : current === null
+        ? "loading"
+        : current.scores === null
+          ? "failed"
+          : "ready";
+
+  return {
+    finalScores: current?.scores ?? [],
+    retry: () => setAttempt((currentAttempt) => currentAttempt + 1),
+    status,
+  };
+}
+
+async function loadFinalScores(
+  gameId: string,
+  signal: AbortSignal,
+): Promise<ResolvedGameFinalScore[]> {
+  const response = await fetchFinalScores(gameId, signal);
+
+  return Promise.all(
+    response.game_final_scores.map(async (score) => ({
+      ...score,
+      principal: await fetchParticipantPrincipal(
+        score.game_id,
+        score.participant_id,
+        signal,
+      ).catch(() => null),
+    })),
+  );
 }

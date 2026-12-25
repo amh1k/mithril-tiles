@@ -10,7 +10,10 @@ import {
 
 import type { Principal } from "@/features/auth/schemas";
 import type { RealtimeRoomSnapshot } from "@/features/realtime/protocol";
-import type { RoomSocketStatus } from "@/features/realtime/use-room-socket";
+import type {
+  RoomSocketFailureReason,
+  RoomSocketStatus,
+} from "@/features/realtime/use-room-socket";
 import type { RoomCode } from "@/features/rooms/room-code";
 import { renderWithQueryClient } from "@/test/render-with-query-client";
 import { RoomShell } from "./room-shell";
@@ -40,7 +43,8 @@ function renderRoomShell({
   canReconnect = false,
   drawerWord = null,
   errorMessage,
-  finalScoresResponse,
+  failureReason = null,
+  finalScoresResponse = { json: async () => ({}), ok: false },
   gameEndedAt = null,
   guessResults = [],
   hasReceivedSnapshot,
@@ -59,6 +63,7 @@ function renderRoomShell({
     round_number: number;
   } | null;
   errorMessage?: string;
+  failureReason?: RoomSocketFailureReason | null;
   finalScoresResponse?: unknown;
   gameEndedAt?: number | null;
   guessResults?: Array<{
@@ -89,6 +94,7 @@ function renderRoomShell({
     canReconnect,
     drawerWord,
     errorMessage,
+    failureReason,
     gameEndedAt,
     guessResults,
     guesserWord: null,
@@ -421,7 +427,6 @@ describe("RoomShell", () => {
         }),
         ok: true,
       },
-      gameEndedAt: Date.now(),
       roomSnapshot: {
         ...activeRoundSnapshot({ drawerId: playerTwoId }),
         game_state: "completed",
@@ -464,6 +469,61 @@ describe("RoomShell", () => {
     expect(
       screen.getByRole("link", { name: "Choose another room" }),
     ).toHaveAttribute("href", "/play");
+  });
+
+  it.each([
+    ["the old text message", { gameEndedAt: 1 }],
+    [
+      "a refused reconnect after missing the end",
+      { failureReason: "room_unavailable", status: "failed" },
+    ],
+  ] as const)("shows the final scores after %s", async (_name, signs) => {
+    renderRoomShell({
+      ...signs,
+      finalScoresResponse: {
+        json: async () => ({ game_final_scores: [] }),
+        ok: true,
+      },
+      roomSnapshot: activeRoundSnapshot({ drawerId: playerTwoId }),
+    });
+
+    expect(await screen.findByText("No final scores yet")).toBeInTheDocument();
+  });
+
+  it("trusts an abandoned snapshot over the old text message", async () => {
+    renderRoomShell({
+      gameEndedAt: 1,
+      roomSnapshot: {
+        ...activeRoundSnapshot({ drawerId: playerTwoId }),
+        game_state: "abandoned",
+        round_state: "idle",
+      },
+    });
+
+    expect(
+      await screen.findByRole("dialog", { name: "Game abandoned" }),
+    ).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      expect.stringContaining("final-scores"),
+      expect.anything(),
+    );
+  });
+
+  it("shows a running game to a host whose word pack is no longer offered", async () => {
+    renderRoomShell({
+      roomSnapshot: {
+        ...activeRoundSnapshot({ drawerId: playerTwoId }),
+        game: {
+          ...activeRoundSnapshot({ drawerId: playerTwoId }).game!,
+          word_pack_id: "550e8400-e29b-41d4-a716-446655440099",
+        },
+      },
+    });
+
+    expect(await screen.findByText("Game in progress")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Pick the theme for this room"),
+    ).not.toBeInTheDocument();
   });
 
   it("loads word packs for the room", async () => {

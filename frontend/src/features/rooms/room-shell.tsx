@@ -11,13 +11,15 @@ import {
   RoomSynchronizingPanel,
   formatSocketStatus,
 } from "@/features/rooms/connection-notice";
-import { FinalScoresOverlay } from "@/features/rooms/final-scores-overlay";
+import { GameEndOverlay } from "@/features/rooms/game-end-overlay";
 import { PlayersPanel } from "@/features/rooms/players-panel";
 import type { RoomCode } from "@/features/rooms/room-code";
 import { RoomHeader } from "@/features/rooms/room-header";
 import {
   createPlaceholderRoomSnapshot,
   realtimeSnapshotToRoomSnapshot,
+  type GameOutcome,
+  type RoomSnapshot,
 } from "@/features/rooms/room-state";
 import { RoundTimer, useRoundTimer } from "@/features/rooms/round-timer";
 import {
@@ -92,9 +94,13 @@ function Room({ principal, roomCode }: RoomShellProps) {
     };
   }, [socket.status]);
 
-  const { finalScores, status: finalScoresStatus } = useFinalScores(
-    roomSnapshot.gameId ?? null,
-    socket.gameEndedAt,
+  const outcome = gameOutcome(roomSnapshot, socket);
+  const {
+    finalScores,
+    retry: retryFinalScores,
+    status: finalScoresStatus,
+  } = useFinalScores(
+    outcome === "completed" ? (roomSnapshot.gameId ?? null) : null,
   );
   const {
     confirmWordPack,
@@ -145,7 +151,11 @@ function Room({ principal, roomCode }: RoomShellProps) {
     );
   }
 
-  if (wordPack === null && isCurrentPlayerHost) {
+  if (
+    wordPack === null &&
+    isCurrentPlayerHost &&
+    roomSnapshot.phase === "lobby"
+  ) {
     return (
       <main className="relative isolate mx-auto flex w-full max-w-7xl flex-1 flex-col overflow-hidden px-4 py-6 sm:px-6">
         <div className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(circle_at_12%_12%,rgba(148,100,64,0.16),transparent_25%),radial-gradient(circle_at_88%_82%,rgba(110,108,52,0.12),transparent_28%)]" aria-hidden="true" />
@@ -227,7 +237,28 @@ function Room({ principal, roomCode }: RoomShellProps) {
         />
       </section>
 
-      <FinalScoresOverlay finalScores={finalScores} status={finalScoresStatus} />
+      <GameEndOverlay
+        finalScores={finalScores}
+        finalScoresStatus={finalScoresStatus}
+        onRetry={retryFinalScores}
+        outcome={outcome}
+      />
     </main>
   );
+}
+
+/** The snapshot decides. Other signs count only while it says nothing final. */
+function gameOutcome(
+  { gameId, outcome }: RoomSnapshot,
+  {
+    failureReason,
+    gameEndedAt,
+  }: Pick<ReturnType<typeof useRoomSocket>, "failureReason" | "gameEndedAt">,
+): GameOutcome | null {
+  if (outcome !== null && outcome !== "saving") {
+    return outcome;
+  }
+
+  const missedTheEnd = failureReason === "room_unavailable" && gameId != null;
+  return gameEndedAt !== null || missedTheEnd ? "completed" : outcome;
 }
