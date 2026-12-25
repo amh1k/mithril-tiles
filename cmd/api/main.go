@@ -57,7 +57,7 @@ type application struct {
 	config         config
 	logger         *slog.Logger
 	models         data.Models
-	wg             sync.WaitGroup
+	wg             sync.WaitGroup // background work that uses the database
 	roomManager    *realtime.RoomManager
 	requestLimiter *clientRateLimiter
 	// accountLimiter and roomLimiter are keyed by principal, passwordLimiter by
@@ -195,7 +195,6 @@ func main() {
 		avatarUploader:  avatarUploader,
 	}
 	app.abandonStaleGames(ctx)
-	app.startMaintenance(ctx)
 	err = app.serve()
 	if err != nil {
 		logger.Error(err.Error())

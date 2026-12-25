@@ -12,11 +12,11 @@ const (
 	maintenanceQueryTimeout = 30 * time.Second
 )
 
-// startMaintenance removes expired data in the background, shortly after the
-// start and then every hour, until the context is cancelled. It does not need
-// to be waited for: an interrupted batch is rolled back and repeated later.
+// startMaintenance cleans up in the background, shortly after the start and then
+// every hour, until the context is cancelled. Wait for app.wg after that, and
+// before closing the database pool. An interrupted batch is repeated later.
 func (app *application) startMaintenance(ctx context.Context) {
-	go func() {
+	app.wg.Go(func() {
 		timer := time.NewTimer(maintenanceDelay)
 		defer timer.Stop()
 		for {
@@ -28,10 +28,11 @@ func (app *application) startMaintenance(ctx context.Context) {
 				timer.Reset(maintenanceInterval)
 			}
 		}
-	}()
+	})
 }
 
 func (app *application) runMaintenance(ctx context.Context, batchSize int) {
+	app.abandonStaleGames(ctx)
 	for _, task := range app.models.CleanupTasks() {
 		total := int64(0)
 		for ctx.Err() == nil {

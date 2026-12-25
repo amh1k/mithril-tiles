@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"net"
+	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -50,6 +53,9 @@ func TestMaintenance(t *testing.T) {
 	insertPlayedGame(t, app, wordPack.ID, words[0].ID, played, data.NewUserPrincipal(user))
 	execSQL(t, app, `UPDATE users SET account_status = 'deleted' WHERE id = $1`, user.ID)
 
+	// A game that a stopped server left behind.
+	execSQL(t, app, `UPDATE games SET status = 'started', ended_at = NULL, started_at = now() - interval '16 minutes'`)
+
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	app.runMaintenance(cancelled, 2)
@@ -65,8 +71,13 @@ func TestMaintenance(t *testing.T) {
 		t.Fatalf("a cancelled run left %s guests", got)
 	}
 
+	if got := query(`SELECT status FROM games`); got != "started" {
+		t.Fatalf("a cancelled run left the game %s", got)
+	}
+
 	app.runMaintenance(ctx, 2)
 	for sql, want := range map[string]string{
+		`SELECT status FROM games`: "abandoned",
 		`SELECT string_agg(display_name, ',' ORDER BY display_name) FROM guest_sessions`:                      "played,recent,signed in,ticket",
 		`SELECT count(*)::text FROM tokens WHERE guest_session_id IS NOT NULL`:                                "1",
 		`SELECT count(*)::text FROM websocket_tickets`:                                                        "1",
@@ -74,6 +85,39 @@ func TestMaintenance(t *testing.T) {
 	} {
 		if got := query(sql); got != want {
 			t.Errorf("%s: got %q, want %q", sql, got, want)
+		}
+	}
+}
+
+func TestServerStopsMaintenanceBeforeItReturns(t *testing.T) {
+	app, _ := NewTestApplicationE2E(t)
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed.Close()
+	open, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quit := make(chan os.Signal, 1)
+	quit <- syscall.SIGTERM
+
+	// The first server fails at once, the second one is asked to stop.
+	for name, listener := range map[string]net.Listener{"failure": closed, "signal": open} {
+		signals := quit
+		if name == "failure" {
+			signals = nil
+		}
+		returned := make(chan error, 1)
+		go func() { returned <- app.serveUntil(listener, signals) }()
+		select {
+		case err := <-returned:
+			if (err != nil) != (name == "failure") {
+				t.Errorf("%s: got error %v", name, err)
+			}
+		case <-time.After(shutdownTimeout + time.Second):
+			t.Fatalf("%s: maintenance still runs", name)
 		}
 	}
 }
