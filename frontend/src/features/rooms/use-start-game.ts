@@ -7,12 +7,13 @@ import { startGameResponseSchema } from "@/features/rooms/start-game";
 import type { WordPack } from "@/features/rooms/word-pack";
 import { apiErrorMessage } from "@/lib/api/errors";
 
+export type StartGameStatus = "idle" | "starting" | "started";
+
 /** Asks the server to start the game with the given word pack. */
 export function useStartGame(roomCode: RoomCode, wordPack: WordPack | null) {
   const [startGameError, setStartGameError] = useState<string | null>(null);
-  const [startGameStatus, setStartGameStatus] = useState<
-    "idle" | "starting" | "started"
-  >("idle");
+  const [startGameStatus, setStartGameStatus] =
+    useState<StartGameStatus>("idle");
 
   async function handleStartGame() {
     if (wordPack === null || startGameStatus === "starting") {
