@@ -315,8 +315,8 @@ func (r *Room) finishEarly() {
 }
 
 func (r *Room) handleGuess(command SubmitGuessCommand) {
-	guess := strings.ToLower(strings.TrimSpace(command.Text))
-	if guess == "" || len(guess) > 128 {
+	guess := strings.TrimSpace(command.Text)
+	if guess == "" || len(guess) > 4*maxChatLength {
 		return
 	}
 
@@ -341,7 +341,7 @@ func (r *Room) handleGuess(command SubmitGuessCommand) {
 		player.send("You are the drawer! You cant guess!")
 		return
 	}
-	if guess != strings.ToLower(strings.TrimSpace(r.currentWord)) {
+	if !isAnswer(guess, r.currentWord) {
 		player.send("Wrong Guess")
 		return
 	}
