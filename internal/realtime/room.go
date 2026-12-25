@@ -172,6 +172,8 @@ type Room struct {
 	roundCancel    func()
 	done           chan struct{}
 	doneOnce       sync.Once
+	ctx            context.Context // canceled when the room closes
+	cancel         context.CancelFunc
 	gameLifecycle  GameLifecycle
 	settings       RoomSettings
 	deleteRoom     func(roomCode string)
@@ -252,7 +254,10 @@ func buildRoom(
 		return nil, fmt.Errorf("create message history: %w", err)
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
 	cr := &Room{
+		ctx:             ctx,
+		cancel:          cancel,
 		players:         make(map[*Player]bool),
 		join:            make(chan joinRequest),
 		leave:           make(chan *Player),
@@ -298,8 +303,8 @@ func NewRoomUnitTest(roomCode string) (*Room, error) {
 }
 
 func (r *Room) Run() {
-	fmt.Println("Room heartbeat started...")
-	go r.cleanupInactiveplayers()
+	defer r.recoverPanic("run loop")
+	r.goSafe("inactive cleanup", r.cleanupInactiveplayers)
 	for {
 		select {
 		case request := <-r.join:
@@ -328,9 +333,9 @@ func (r *Room) Run() {
 			r.handleGameStartCompleted(completion)
 
 		case <-r.roundInfo:
-			go r.endRound()
+			r.goSafe("round end", r.endRound)
 		case <-r.endGame:
-			go r.handleEndGame()
+			r.goSafe("game end", r.handleEndGame)
 
 		case command := <-r.addBot:
 			r.handleAddBot(command)
@@ -349,10 +354,12 @@ func (r *Room) GetScores() map[*Player]int {
 	return r.scores
 }
 
+// close must not take r.mu: it also runs after a panic that may still hold it.
+// Everything the room started stops through r.done or r.ctx.
 func (r *Room) close() {
 	r.doneOnce.Do(func() {
-		r.stopBotRuntimes()
 		close(r.done)
+		r.cancel()
 	})
 }
 func (r *Room) handleAddBot(addBotCommand AddBotCommand) {
@@ -509,7 +516,7 @@ func (r *Room) startBotRuntimesForRound() {
 			continue
 		}
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(r.ctx)
 		runtime := &BotRuntime{
 			BotID:   player.Principal.ID(),
 			Profile: *player.Principal.BotProfile,
@@ -525,11 +532,8 @@ func (r *Room) startBotRuntimesForRound() {
 			drawerWord = word
 		}
 		fmt.Println("Start bot runtimeForround called ")
-		go r.runBotRuntime(ctx, runtime, BotActionMetadata{
-			GameID:  gameID,
-			RoundNo: roundNo,
-			BotID:   runtime.BotID,
-		}, isDrawer, drawerWord)
+		metadata := BotActionMetadata{GameID: gameID, RoundNo: roundNo, BotID: runtime.BotID}
+		r.goSafe("bot runtime", func() { r.runBotRuntime(ctx, runtime, metadata, isDrawer, drawerWord) })
 	}
 	r.mu.Unlock()
 }
@@ -616,7 +620,7 @@ func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metad
 			case botEventMaskedWord:
 				fmt.Println("maksed word sent to the runtime atleast")
 				perception.MaskedWord = event.MaskedWord
-				if attempts >= policy.MaxGuessAttempts || revealedLetterCount(perception.MaskedWord) < policy.MinRevealedLetters {
+				if attempts >= policy.MaxGuessAttempts || revealedLetterCount(perception.MaskedWord) < requiredRevealedLetters(perception.MaskedWord, policy.MinRevealedLetters) {
 					continue
 				}
 				provider := r.guessProvider
@@ -691,18 +695,10 @@ func deterministicTemplateGuess(maskedWord string, attempted map[string]struct{}
 
 	candidates := templateCandidates()
 	for _, candidate := range candidates {
-		if _, alreadyTried := attempted[candidate]; alreadyTried || len(candidate) != len(maskedWord) {
+		if _, alreadyTried := attempted[candidate]; alreadyTried {
 			continue
 		}
-
-		matches := true
-		for i := range candidate {
-			if maskedWord[i] != '_' && maskedWord[i] != candidate[i] {
-				matches = false
-				break
-			}
-		}
-		if matches {
+		if matchesMask(maskedWord, candidate) {
 			return candidate
 		}
 	}

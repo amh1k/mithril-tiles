@@ -200,95 +200,6 @@ func (r *Room) handleDirectMessage(dm DirectMessage) {
 		fmt.Printf("Couldn't deliver DM to %s\n", dm.toClient.Principal.DisplayName())
 	}
 }
-func maskedWordhelper(word string, arr []int) string {
-	mp := make(map[int]int)
-	var builder strings.Builder
-	for _, i := range arr {
-		mp[i] = 1
-	}
-	for i := range len(word) {
-		_, exists := mp[i]
-		if exists {
-			builder.WriteByte(word[i])
-
-		} else {
-			builder.WriteByte('_')
-		}
-
-	}
-	return builder.String()
-
-}
-
-func (r *Room) sendGuesserWord(word string, roundNumber int, ctx context.Context) {
-	payload := struct {
-		Type string `json:"type"`
-		Data struct {
-			RoundNumber int    `json:"round_number"`
-			Word        string `json:"word"`
-		} `json:"data"`
-	}{
-		Type: "guesser_word",
-	}
-	wordLength := len(word)
-	var arr []int
-	for i := range wordLength {
-		arr = append(arr, i)
-	}
-	rand.Shuffle(len(arr), func(i, j int) {
-		arr[i], arr[j] = arr[j], arr[i]
-	})
-	timer1 := time.NewTimer(10 * time.Second)
-	timer2 := time.NewTimer(30 * time.Second)
-	timer3 := time.NewTimer(50 * time.Second)
-	defer timer1.Stop()
-	defer timer2.Stop()
-	for {
-		select {
-		case <-timer1.C:
-			tempArr := arr[:1]
-			wordToSend := maskedWordhelper(word, tempArr)
-			payload.Data.RoundNumber = roundNumber
-			payload.Data.Word = wordToSend
-			data, err := json.Marshal(payload)
-			if err != nil {
-				continue
-			}
-			r.broadcast <- string(data)
-			r.publishMaskedWordToGuessers(wordToSend, roundNumber)
-
-		case <-timer2.C:
-			tempArr := arr[:3]
-			wordToSend := maskedWordhelper(word, tempArr)
-			payload.Data.RoundNumber = roundNumber
-			payload.Data.Word = wordToSend
-			data, err := json.Marshal(payload)
-			if err != nil {
-				continue
-			}
-			r.broadcast <- string(data)
-			r.publishMaskedWordToGuessers(wordToSend, roundNumber)
-		case <-timer3.C:
-			tempArr := arr[:4]
-			wordToSend := maskedWordhelper(word, tempArr)
-			payload.Data.RoundNumber = roundNumber
-			payload.Data.Word = wordToSend
-			data, err := json.Marshal(payload)
-			if err != nil {
-				continue
-			}
-			r.broadcast <- string(data)
-			r.publishMaskedWordToGuessers(wordToSend, roundNumber)
-
-		case <-ctx.Done():
-			return
-		case <-r.done:
-			return
-		}
-	}
-
-}
-
 func (r *Room) startGuesserWord(word string, roundNumber int) {
 	roundCtx, roundCancel := context.WithCancel(context.Background())
 
@@ -301,7 +212,7 @@ func (r *Room) startGuesserWord(word string, roundNumber int) {
 		previousRoundCancel()
 	}
 
-	go r.sendGuesserWord(word, roundNumber, roundCtx)
+	r.goSafe("hints", func() { r.sendGuesserWord(word, roundNumber, roundCtx) })
 }
 
 func (r *Room) cancelGuesserWord() {
@@ -714,7 +625,7 @@ func (r *Room) startRound() {
 
 	r.handleSnapshotRequest()
 
-	time.AfterFunc(r.settings.RoundDuration, func() {
+	r.afterSafe(r.settings.RoundDuration, "round timer", func() {
 		select {
 		case r.roundInfo <- "end round":
 		case <-r.done:
@@ -765,7 +676,7 @@ func (r *Room) handleStartGame(command gameStartCommand) {
 		participants = append(participants, player.Principal)
 	}
 
-	go func() {
+	r.goSafe("game start", func() {
 		result, err := r.gameLifecycle.StartGame(
 			command.ctx,
 			GamePersistenceRequest{
@@ -789,7 +700,7 @@ func (r *Room) handleStartGame(command gameStartCommand) {
 		case r.gameStartDone <- completion:
 		case <-r.done:
 		}
-	}()
+	})
 }
 
 func (r *Room) handleGameStartCompleted(completion gameStartCompletion) {
@@ -828,7 +739,7 @@ func (r *Room) handleGameStartCompleted(completion gameStartCompletion) {
 	r.handleBroadcast(fmt.Sprintf("Round%d has started", result.Round.RoundNumber))
 	r.handleSnapshotRequest()
 
-	time.AfterFunc(r.settings.RoundDuration, func() {
+	r.afterSafe(r.settings.RoundDuration, "round timer", func() {
 		select {
 		case r.roundInfo <- "end round":
 		case <-r.done:
