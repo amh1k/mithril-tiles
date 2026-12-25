@@ -338,38 +338,3 @@ func geminiDrawingSchema() map[string]any {
 func normalizedCoordinate(value float64) bool {
 	return value >= 0 && value <= 1
 }
-
-var drawingTemplates = map[string][]DrawStroke{
-	"house": {
-		stroke(0.30, 0.70, 0.70, 0.70),
-		stroke(0.70, 0.70, 0.70, 0.40),
-		stroke(0.70, 0.40, 0.30, 0.40),
-		stroke(0.30, 0.40, 0.30, 0.70),
-		stroke(0.30, 0.40, 0.50, 0.20),
-		stroke(0.50, 0.20, 0.70, 0.40),
-	},
-	"tree": {
-		stroke(0.50, 0.75, 0.50, 0.50),
-		stroke(0.50, 0.20, 0.30, 0.55),
-		stroke(0.30, 0.55, 0.70, 0.55),
-		stroke(0.70, 0.55, 0.50, 0.20),
-	},
-}
-
-var fallbackDrawing = []DrawStroke{
-	stroke(0.35, 0.35, 0.65, 0.35),
-	stroke(0.65, 0.35, 0.65, 0.65),
-	stroke(0.65, 0.65, 0.35, 0.65),
-	stroke(0.35, 0.65, 0.35, 0.35),
-}
-
-func stroke(fromX, fromY, toX, toY float64) DrawStroke {
-	return DrawStroke{
-		FromX:     fromX,
-		FromY:     fromY,
-		ToX:       toX,
-		ToY:       toY,
-		Color:     "#000000",
-		BrushSize: 0.012,
-	}
-}
