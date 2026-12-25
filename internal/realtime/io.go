@@ -195,6 +195,10 @@ func buildWelcomeMessage(username string) string {
 	return fmt.Sprintf("Welcome, %s!\n", username)
 }
 
+// readMessages must not take room.mu: a room that panicked may never release it.
+//
+// Chat and guesses that were read are handed over even if the connection ends
+// meanwhile. The room learns about the end afterwards, so they still count.
 func readMessages(player *Player, room *Room, username string, ctx context.Context) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -240,7 +244,7 @@ func readMessages(player *Player, room *Room, username string, ctx context.Conte
 				}
 				continue
 			}
-			if err := deliver(ctx, room, room.chat, ChatMessage{from: player, text: message}); err != nil {
+			if err := deliver(context.WithoutCancel(ctx), room, room.chat, ChatMessage{from: player, text: message}); err != nil {
 				return err
 			}
 
@@ -250,13 +254,6 @@ func readMessages(player *Player, room *Room, username string, ctx context.Conte
 				continue
 			}
 			player.markActive()
-			room.mu.Lock()
-			mayDraw := room.RoundState == RoundStateStarted && samePlayer(room.currentDrawer, player)
-			room.mu.Unlock()
-			if !mayDraw {
-				continue
-			}
-
 			stroke.ActorID = player.Principal.ID()
 			stroke.From = player.name()
 			stroke.RoomCode = room.roomCode
@@ -285,7 +282,9 @@ func writeMessages(ctx context.Context, player *Player, room *Room) (err error) 
 				return fmt.Errorf("write message for %s: %w", player.name(), err)
 			}
 			if player.needsCanvas.Load() && len(player.Outgoing) == 0 {
-				room.resyncCanvas(player)
+				if err := deliver(ctx, room, room.skippedStrokes, player); err != nil {
+					return err
+				}
 			}
 		}
 	}

@@ -140,6 +140,7 @@ type SubmitGuessCommand struct {
 	Text          string
 	GameID        uuid.UUID
 	RoundNo       int
+	currentRound  bool          // ignore GameID and RoundNo, judge by the round in progress
 	handled       chan struct{} // optional, closed once the guess was judged
 }
 type BotBehaviorPolicy struct {
@@ -193,8 +194,9 @@ type Room struct {
 	seatChanged    chan struct{}                 // wakes waitForNextRound
 
 	//drawing
-	drawStroke   chan DrawStroke
-	trackDrawers map[principalScoreKey]bool
+	drawStroke     chan DrawStroke
+	skippedStrokes chan *Player // can take a whole drawing again, see sendStrokeLocked
+	trackDrawers   map[principalScoreKey]bool
 
 	addBot          chan AddBotCommand
 	removeBot       chan RemoveBotCommand
@@ -292,7 +294,8 @@ func buildRoom(
 		addBot:          make(chan AddBotCommand, 10),
 		removeBot:       make(chan RemoveBotCommand, 10),
 		botAction:       make(chan botActionCompletion, 16),
-		submitGuess:     make(chan SubmitGuessCommand, 32),
+		skippedStrokes:  make(chan *Player),
+		submitGuess:     make(chan SubmitGuessCommand),
 		drawingProvider: TemplateDrawingProvider{},
 		guessProvider:   DeterministicGuessProvider{},
 		botRuntimes:     make(map[uuid.UUID]*BotRuntime),
@@ -331,6 +334,9 @@ func (r *Room) Run() {
 
 		case dm := <-r.directMessage:
 			r.handleDirectMessage(dm)
+
+		case player := <-r.skippedStrokes:
+			r.resyncCanvas(player)
 
 		case stroke := <-r.drawStroke:
 			r.handleDrawStroke(stroke)

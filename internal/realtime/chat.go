@@ -232,15 +232,10 @@ func handleCommand(ctx context.Context, player *Player, room *Room, input string
 			player.send("Usage: /guess <word>\n")
 			return nil
 		}
-		room.mu.Lock()
-		gameID := room.gameID
-		roundNo := room.currentRoundNo
-		room.mu.Unlock()
-		return room.SubmitGuess(ctx, SubmitGuessCommand{
+		return room.SubmitGuess(context.WithoutCancel(ctx), SubmitGuessCommand{
 			ParticipantID: player.Principal.ID(),
 			Text:          argument,
-			GameID:        gameID,
-			RoundNo:       roundNo,
+			currentRound:  true,
 		})
 
 	default:

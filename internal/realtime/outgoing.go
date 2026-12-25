@@ -36,7 +36,7 @@ func (r *Room) sendStrokeLocked(player *Player, message string) {
 	player.send(message)
 }
 
-// resyncCanvas is called by the writer when it has emptied the queue.
+// resyncCanvas runs in the room loop once the writer has emptied the queue.
 func (r *Room) resyncCanvas(player *Player) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

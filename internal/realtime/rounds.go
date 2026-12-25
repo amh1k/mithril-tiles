@@ -345,9 +345,8 @@ func (r *Room) handleGuess(command SubmitGuessCommand) {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.gameID != command.GameID ||
-		r.currentRoundNo != command.RoundNo ||
-		r.RoundState != RoundStateStarted {
+	isCurrent := command.currentRound || r.gameID == command.GameID && r.currentRoundNo == command.RoundNo
+	if !isCurrent || r.RoundState != RoundStateStarted {
 		return
 	}
 	var player *Player
