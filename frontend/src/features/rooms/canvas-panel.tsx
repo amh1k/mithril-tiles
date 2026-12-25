@@ -44,7 +44,7 @@ export function CanvasPanel({
 
   return (
     <Card
-      className={`order-1 min-h-[30rem] gap-0 overflow-hidden border-[#9b7449]/70 bg-[#24170f] py-0 text-[#f8ecd8] shadow-[0_18px_46px_rgba(24,14,8,0.4)] lg:order-2 lg:min-h-0 ${
+      className={`order-1 gap-0 overflow-hidden border-[#9b7449]/70 bg-[#24170f] py-0 text-[#f8ecd8] shadow-[0_18px_46px_rgba(24,14,8,0.4)] lg:order-2 lg:min-h-0 ${
         roomSnapshot.phase === "active_round"
           ? "border-primary/30 shadow-lg shadow-primary/5"
           : ""
@@ -102,7 +102,7 @@ export function CanvasPanel({
           )}
         </div>
       </CardHeader>
-      <CardContent className="flex flex-1 py-4">
+      <CardContent className="flex min-h-0 flex-1 py-4">
         <DrawingCanvas
           brushSize={brushSize}
           color={drawingColor}
