@@ -1,14 +1,15 @@
 package main
 
-import "net/http"
+import (
+	"net/http"
+	"strconv"
+	"time"
+)
 
 func (app *application) logError(r *http.Request, err error) {
-	var (
-		method = r.Method
-		uri    = r.URL.RequestURI()
-	)
-
-	app.logger.Error(err.Error(), "method", method, "uri", uri)
+	// Log the path only: query strings can carry credentials such as WebSocket
+	// tickets.
+	app.logger.Error(err.Error(), "method", r.Method, "path", r.URL.Path)
 }
 func (app *application) errorResponse(w http.ResponseWriter, r *http.Request, status int, message any) {
 	env := envelope{"error": message}
@@ -30,6 +31,10 @@ func (app *application) badRequestResponse(w http.ResponseWriter, r *http.Reques
 }
 func (app *application) failedValidationResponse(w http.ResponseWriter, r *http.Request, errors map[string]string) {
 	app.errorResponse(w, r, http.StatusUnprocessableEntity, errors)
+}
+func (app *application) accountChangedResponse(w http.ResponseWriter, r *http.Request) {
+	message := "the account was changed by another request, please try again"
+	app.errorResponse(w, r, http.StatusConflict, message)
 }
 func (app *application) invalidCredentialsResponse(w http.ResponseWriter, r *http.Request) {
 	message := "invalid authentication credentials"
@@ -59,4 +64,9 @@ func (app *application) invalidWebSocketTicketResponse(w http.ResponseWriter, r 
 func (app *application) rateLimitExceededResponse(w http.ResponseWriter, r *http.Request) {
 	message := "rate limit exceeded"
 	app.errorResponse(w, r, http.StatusTooManyRequests, message)
+}
+
+func (app *application) rateLimitedResponse(w http.ResponseWriter, r *http.Request, retryAfter time.Duration) {
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(retryAfter)))
+	app.rateLimitExceededResponse(w, r)
 }

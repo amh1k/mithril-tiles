@@ -16,6 +16,7 @@ import (
 var (
 	ErrDuplicateWord    = errors.New("duplicate word in word pack")
 	ErrWordPackNotFound = errors.New("word pack not found")
+	ErrWordInUse        = errors.New("word is referenced by game history")
 )
 
 type WordModel struct {
@@ -99,6 +100,7 @@ func ValidateWord(v *validator.Validator, word *Word) {
 	v.Check(word.WordPackID != uuid.Nil, "word_pack_id", "must be provided")
 	v.Check(strings.TrimSpace(word.Text) != "", "text", "must be provided")
 	v.Check(len(word.Text) <= 100, "text", "must not be more than 100 bytes long")
+	v.Check(validator.SingleLine(word.Text), "text", "must not contain control characters")
 	v.Check(
 		validator.PermittedValue(word.Difficulty, "easy", "medium", "hard"),
 		"difficulty",
@@ -195,6 +197,9 @@ func (m WordModel) Delete(id uuid.UUID) error {
 
 	result, err := m.DB.Exec(ctx, query, id)
 	if err != nil {
+		if isForeignKeyViolation(err) {
+			return ErrWordInUse
+		}
 		return err
 	}
 

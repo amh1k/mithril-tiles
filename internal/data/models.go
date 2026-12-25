@@ -50,3 +50,7 @@ func NewModels(db *pgxpool.Pool) Models {
 func (m Models) BeginTransaction(ctx context.Context) (pgx.Tx, error) {
 	return m.db.Begin(ctx)
 }
+
+func (m Models) Ping(ctx context.Context) error {
+	return m.db.Ping(ctx)
+}

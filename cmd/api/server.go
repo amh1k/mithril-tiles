@@ -43,6 +43,11 @@ func (app *application) serveUntil(listener net.Listener, quit <-chan os.Signal)
 		ErrorLog:     slog.NewLogLogger(app.logger.Handler(), slog.LevelError),
 	}
 	app.logger.Info("starting server", "addr", listener.Addr().String(), "env", app.config.env)
+	maintenanceCtx, stopMaintenance := context.WithCancel(context.Background())
+	// The caller closes the database pool next, so do not leave this running.
+	defer app.wg.Wait()
+	defer stopMaintenance()
+	app.startMaintenance(maintenanceCtx)
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(listener) }()
 
@@ -52,6 +57,7 @@ func (app *application) serveUntil(listener net.Listener, quit <-chan os.Signal)
 	case received := <-quit:
 		app.logger.Info("shutting down", "signal", received.String())
 	}
+	stopMaintenance()
 	finished := make(chan struct{})
 	defer close(finished)
 	go func() {
@@ -77,11 +83,14 @@ func (app *application) serveUntil(listener net.Listener, quit <-chan os.Signal)
 	return nil
 }
 
-func (app *application) abandonStaleGames(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+func (app *application) abandonStaleGames(parent context.Context) {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	abandoned, err := app.models.Games.AbandonStaleGames(ctx, staleGameAge)
 	if err != nil {
+		if parent.Err() != nil {
+			return // interrupted by a shutdown
+		}
 		app.logger.Error("could not abandon stale games", "error", err)
 		return
 	}

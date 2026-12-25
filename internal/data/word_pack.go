@@ -16,6 +16,7 @@ import (
 
 var (
 	ErrDuplicateWordPackSlug = errors.New("duplicate word pack slug")
+	ErrWordPackInUse         = errors.New("word pack is referenced by game history")
 	wordPackSlugRX           = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 )
 
@@ -31,17 +32,48 @@ type WordPack struct {
 	IsActive    bool      `json:"is_active"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+	WordCount   int       `json:"word_count"`
+}
+
+const wordPackColumns = `
+	word_packs.id,
+	word_packs.name,
+	word_packs.slug,
+	word_packs.description,
+	word_packs.is_active,
+	word_packs.created_at,
+	word_packs.updated_at,
+	(SELECT count(*) FROM words WHERE words.word_pack_id = word_packs.id)`
+
+func scanWordPack(row pgx.Row) (*WordPack, error) {
+	var wordPack WordPack
+	err := row.Scan(
+		&wordPack.ID,
+		&wordPack.Name,
+		&wordPack.Slug,
+		&wordPack.Description,
+		&wordPack.IsActive,
+		&wordPack.CreatedAt,
+		&wordPack.UpdatedAt,
+		&wordPack.WordCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &wordPack, nil
 }
 
 func ValidateWordPack(v *validator.Validator, wordPack *WordPack) {
 	v.Check(strings.TrimSpace(wordPack.Name) != "", "name", "must be provided")
 	v.Check(len(wordPack.Name) <= 100, "name", "must not be more than 100 bytes long")
+	v.Check(validator.SingleLine(wordPack.Name), "name", "must not contain control characters")
 
 	v.Check(strings.TrimSpace(wordPack.Slug) != "", "slug", "must be provided")
 	v.Check(len(wordPack.Slug) <= 100, "slug", "must not be more than 100 bytes long")
 	v.Check(validator.Matches(wordPack.Slug, wordPackSlugRX), "slug", "must contain only lowercase letters, numbers, and single hyphens")
 
 	v.Check(len(wordPack.Description) <= 500, "description", "must not be more than 500 bytes long")
+	v.Check(validator.MultiLine(wordPack.Description), "description", "must not contain control characters")
 }
 
 func (m WordPackModel) Insert(wordPack *WordPack) error {
@@ -73,76 +105,45 @@ func (m WordPackModel) Insert(wordPack *WordPack) error {
 }
 
 func (m WordPackModel) Get(id uuid.UUID) (*WordPack, error) {
-	query := `
-	SELECT id, name, slug, description, is_active, created_at, updated_at
-	FROM word_packs
-	WHERE id = $1`
-
-	var wordPack WordPack
-
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	err := m.DB.QueryRow(ctx, query, id).Scan(
-		&wordPack.ID,
-		&wordPack.Name,
-		&wordPack.Slug,
-		&wordPack.Description,
-		&wordPack.IsActive,
-		&wordPack.CreatedAt,
-		&wordPack.UpdatedAt,
-	)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrRecordNotFound
-		}
-		return nil, err
+	query := `SELECT ` + wordPackColumns + ` FROM word_packs WHERE id = $1`
+	wordPack, err := scanWordPack(m.DB.QueryRow(ctx, query, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrRecordNotFound
 	}
-
-	return &wordPack, nil
+	return wordPack, err
 }
-func (m WordPackModel)GetAllWordPack()([]*WordPack, error) {
-	query := `
-	SELECT id, name, slug, description, is_active, created_at, updated_at
-	FROM word_packs`
 
-	var wordPacks []*WordPack
-
+// GetAll returns the word packs ordered by name. The result is never nil.
+func (m WordPackModel) GetAll(includeInactive bool) ([]*WordPack, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	rows, err := m.DB.Query(ctx, query)
+	query := `
+	SELECT ` + wordPackColumns + `
+	FROM word_packs
+	WHERE is_active OR $1
+	ORDER BY name, id`
+	rows, err := m.DB.Query(ctx, query, includeInactive)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrRecordNotFound
-		}
 		return nil, err
 	}
 	defer rows.Close()
+
+	wordPacks := []*WordPack{}
 	for rows.Next() {
-		var wordPack WordPack
-		err := rows.Scan(
-		&wordPack.ID,
-		&wordPack.Name,
-		&wordPack.Slug,
-		&wordPack.Description,
-		&wordPack.IsActive,
-		&wordPack.CreatedAt,
-		&wordPack.UpdatedAt,
-		)
+		wordPack, err := scanWordPack(rows)
 		if err != nil {
-			return  nil, err
+			return nil, err
 		}
-		wordPacks = append(wordPacks, &wordPack)
+		wordPacks = append(wordPacks, wordPack)
 	}
 	if err := rows.Err(); err != nil {
-    return nil, err
+		return nil, err
 	}
 	return wordPacks, nil
-
-
-	
-
 }
 
 func (m WordPackModel) Update(wordPack *WordPack) error {
@@ -185,6 +186,9 @@ func (m WordPackModel) Delete(id uuid.UUID) error {
 
 	result, err := m.DB.Exec(ctx, query, id)
 	if err != nil {
+		if isForeignKeyViolation(err) {
+			return ErrWordPackInUse
+		}
 		return err
 	}
 
@@ -206,4 +210,9 @@ func mapWordPackError(err error) error {
 	default:
 		return err
 	}
+}
+
+func isForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }

@@ -2,24 +2,23 @@
 
 PostgreSQL stores durable identities, game content, secure connection credentials, bot profiles, and completed game outcomes. The live game loop remains in the Go server's in-memory room actors; raw strokes, chat messages, temporary guesses, and timers are intentionally not persisted.
 
-The schema is defined by the migrations in [`migrations/`](migrations). This document describes the database as it exists after migration `000008`.
+The schema is defined by the migrations in [`migrations/`](migrations). This document describes the database as it exists after migration `000011`. The diagram source is [`docs/images/database-erd.dot`](docs/images/database-erd.dot).
 
 ## Entity Overview
 
 ```text
-users ────────< tokens
-  |
-  |          guest_sessions ───────< tokens
-  |                 |
-  |                 `──────────────< websocket_tickets
-  |
-  +──< word_packs ───< words
-  |
-  `──< game_participants >── bot_profiles
-              |
-games ────────+──< game_rounds ───< round_scores
-  |                    |
-  `──────────────< game_final_scores
+users ───────────< tokens >─────────── guest_sessions
+users ───────────< websocket_tickets >── guest_sessions
+
+word_packs ──────< words
+word_packs ──────< games
+
+games ───────────< game_participants >── users, guest_sessions, or bot_profiles
+games ───────────< game_rounds ───────< round_scores
+games ───────────< game_final_scores
+
+game_participants ──< game_rounds (drawer), round_scores, game_final_scores
+words ──────────────< game_rounds
 ```
 
 ## Identity and Access
@@ -28,9 +27,11 @@ games ────────+──< game_rounds ───< round_scores
 
 Registered accounts. A user has a display name, optional unique handle and email, password hash, optional avatar, account status, and a role. Roles are constrained to `normal` and `admin`; administrator privileges protect word-pack and bot-profile management.
 
+Emails and handles are unique regardless of letter case, through unique indexes on `lower(email)` and `lower(handle)`. A database that already held such duplicates gets ordinary indexes instead; the [README](README.md#accounts-that-differ-only-in-letter-case) explains how to resolve them.
+
 ### `guest_sessions`
 
-Temporary guest identities. Guests have a UUID and display name but no password or stored credential on this table. Their authentication token is stored in `tokens`.
+Temporary guest identities. Guests have a UUID and display name but no password or stored credential on this table. Their authentication token is stored in `tokens`. Old guest sessions that never played a game are removed in the background.
 
 ### `tokens`
 
@@ -44,7 +45,7 @@ One-time, short-lived credentials for direct room WebSocket connections. Each ti
 
 ### `word_packs`
 
-Administrator-managed word collections. Each pack has a unique slug, description, active flag, and timestamps. `is_active` controls whether the pack may be selected for a game.
+Administrator-managed word collections. Each pack has a unique slug, description, active flag, and timestamps. `is_active` controls whether the pack may be selected for a game. Migration 10 adds a small Starter Pack if no pack exists.
 
 ### `words`
 
@@ -86,17 +87,18 @@ Each game can have only one `started` round at a time, and its round number is u
 
 Individual score awards for a round. Valid reasons are `correct_guess`, `drawer_bonus`, `time_bonus`, `participation_bonus`, and `penalty`. The schema derives `game_id` from the round using a trigger and validates that both the round and participant belong to that same game.
 
-The same score reason can be recorded once per participant per round.
+The same score reason can be recorded once per participant per round. Players without points in a round have no row. Older databases may still hold rows with 0 points.
 
 ### `game_final_scores`
 
-Final standings for a completed game. Each row stores a participant's final score, unique rank within the game, winner flag, and creation time. A composite foreign key guarantees that the participant belongs to the game.
+Final standings for a completed game. Each row stores a participant's final score, rank, winner flag, and creation time. Players with equal points share a rank, and the ranks after a tie are skipped (1, 1, 3). Everybody with the most points is a winner, unless nobody scored. A composite foreign key guarantees that the participant belongs to the game.
 
 ## Integrity and Deletion Rules
 
 - Deleting a game cascades to participants, rounds, scores, and final scores.
 - Deleting a word pack cascades to its words; games retain a normal foreign-key reference and therefore protect words already used by a game.
-- Deleting a user or guest session cascades to authentication tokens and WebSocket tickets; game participation history remains protected by the foreign-key policy on its identity reference.
+- When people delete their account, the row stays, because game history refers to it. The personal data is removed, the status becomes `deleted`, and tokens and tickets are revoked. The name in earlier games is replaced too.
+- Deleting a user or guest row directly cascades to tokens and WebSocket tickets, and is refused if the person took part in a game.
 - Database checks enforce nonblank display names and content names, valid lifecycle states, positive round numbers and durations, and chronological timestamps.
 - Composite foreign keys and triggers prevent a round from referring to a word from another pack or a score from referring to a participant from another game.
 
@@ -115,3 +117,5 @@ The database stores completed game history and scores. Replays, analytics, and l
 ## Migration Lifecycle
 
 Migrations run during API startup from the repository's `migrations` directory. Migration files are ordered and versioned; changes to the schema should be made as a new migration pair rather than editing migrations that may already have been applied.
+
+The [README](README.md#recovering-from-a-failed-migration) explains how to recover from a failed migration and how to roll back a release.

@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"mithrilTiles.abdulmoiz.net/internal/validator"
 )
@@ -60,6 +62,42 @@ func (m TokenModel) New(userID uuid.UUID, ttl time.Duration, scope string) (*Tok
 	return token, err
 }
 
+// NewForLogin signs the user in after their password was checked. It returns
+// ErrRecordNotFound if the password or the account status changed since then,
+// so that a login cannot outlive a simultaneous password change.
+func (m TokenModel) NewForLogin(user *User, ttl time.Duration) (*Token, error) {
+	token, err := generateToken(ttl, ScopeAuthentication)
+	if err != nil {
+		return nil, err
+	}
+	token.UserID = &user.ID
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err = pgx.BeginFunc(ctx, m.DB, func(tx pgx.Tx) error {
+		var id uuid.UUID
+		err := tx.QueryRow(
+			ctx,
+			`SELECT id FROM users
+			WHERE id = $1 AND password = $2 AND account_status = $3
+			FOR SHARE`,
+			user.ID,
+			user.Password.Hash,
+			AccountStatusActive,
+		).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrRecordNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return insertToken(ctx, tx, token)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return token, nil
+}
+
 func (m TokenModel) NewForGuest(guestSessionID uuid.UUID, ttl time.Duration) (*Token, error) {
 	token, err := generateToken(ttl, ScopeGuest)
 	if err != nil {
@@ -71,23 +109,27 @@ func (m TokenModel) NewForGuest(guestSessionID uuid.UUID, ttl time.Duration) (*T
 }
 
 func (m TokenModel) Insert(token *Token) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return pgx.BeginFunc(ctx, m.DB, func(tx pgx.Tx) error {
+		return insertToken(ctx, tx, token)
+	})
+}
+
+func insertToken(ctx context.Context, tx pgx.Tx, token *Token) error {
 	query := `
 	INSERT INTO tokens (hash, user_id, guest_session_id, expiry, scope)
 	VALUES ($1, $2, $3, $4, $5)`
 	args := []any{token.Hash, token.UserID, token.GuestSessionID, token.Expiry, token.Scope}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_, err := m.DB.Exec(ctx, query, args...)
+	_, err := tx.Exec(ctx, query, args...)
 	return err
-
 }
 
-func (m TokenModel) DeleteAllForUser(scope string, userID uuid.UUID) error {
-	query := `
-	DELETE FROM tokens
-	WHERE scope = $1 AND user_id = $2`
+// Revoke deletes the token of a user or guest. An unknown token is no error.
+func (m TokenModel) Revoke(tokenPlaintext string) error {
+	hash := sha256.Sum256([]byte(tokenPlaintext))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, err := m.DB.Exec(ctx, query, scope, userID)
+	_, err := m.DB.Exec(ctx, `DELETE FROM tokens WHERE hash = $1`, hash[:])
 	return err
 }

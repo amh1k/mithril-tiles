@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
+	"runtime/debug"
 	"strings"
 
 	"mithrilTiles.abdulmoiz.net/internal/data"
@@ -16,6 +16,15 @@ func (app *application) recoverPanic(next http.Handler) http.Handler {
 		defer func() {
 			pv := recover()
 			if pv != nil {
+				if pv == http.ErrAbortHandler {
+					panic(pv)
+				}
+				app.logger.Error(
+					"recovered from panic",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"stack", string(debug.Stack()),
+				)
 				w.Header().Set("Connection", "close")
 				app.serverErrorResponse(w, r, fmt.Errorf("%v", pv))
 			}
@@ -27,14 +36,32 @@ func (app *application) recoverPanic(next http.Handler) http.Handler {
 func (app *application) rateLimit(next http.HandlerFunc) http.HandlerFunc {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if app.config.limiter.enabled {
-			ip := clientIP(r, app.config.limiter.trustedProxies)
-			allowed, retryAfter := app.requestLimiter.allow(ip)
+			allowed, retryAfter := app.requestLimiter.allow(app.rateLimitAddress(r))
 			if !allowed {
-				w.Header().Set(
-					"Retry-After",
-					strconv.Itoa(retryAfterSeconds(retryAfter)),
-				)
-				app.rateLimitExceededResponse(w, r)
+				app.rateLimitedResponse(w, r, retryAfter)
+				return
+			}
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+// limitPrincipal limits requests per signed-in person. It must run after the
+// authentication middleware. It never uses the address, because all website
+// players can share one.
+func (app *application) limitPrincipal(
+	limiter *clientRateLimiter,
+	next http.HandlerFunc,
+) http.HandlerFunc {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if app.config.limiter.enabled {
+			principal := app.contextGetPrincipal(r)
+			allowed, retryAfter := limiter.allow(
+				string(principal.Type) + ":" + principal.ID().String(),
+			)
+			if !allowed {
+				app.rateLimitedResponse(w, r, retryAfter)
 				return
 			}
 		}
@@ -78,6 +105,11 @@ func (app *application) isTrustedOrigin(origin string) bool {
 	return false
 }
 
+func bearerToken(r *http.Request) (string, bool) {
+	scheme, token, found := strings.Cut(r.Header.Get("Authorization"), " ")
+	return token, found && scheme == "Bearer"
+}
+
 func (app *application) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Authorization")
@@ -88,12 +120,11 @@ func (app *application) authenticate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		headerParts := strings.Split(authorizationHeader, " ")
-		if len(headerParts) != 2 || headerParts[0] != "Bearer" {
+		token, ok := bearerToken(r)
+		if !ok {
 			app.invalidAuthenticationTokenResponse(w, r)
 			return
 		}
-		token := headerParts[1]
 		v := validator.New()
 		if data.ValidateTokenPlaintext(v, token); !v.Valid() {
 			app.invalidAuthenticationTokenResponse(w, r)
@@ -148,13 +179,13 @@ func (app *application) requireRegisteredUser(next http.HandlerFunc) http.Handle
 		next.ServeHTTP(w, r)
 	})
 }
-func(app *application)requireAdminUser(next http.HandlerFunc) http.HandlerFunc {
-	return http.HandlerFunc(func(w http.ResponseWriter, r * http.Request) {
+func (app *application) requireAdminUser(next http.HandlerFunc) http.HandlerFunc {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		principal := app.contextGetPrincipal(r)
 		if !principal.IsAdmin() {
 			app.adminRequiredResponse(w, r)
 			return
 		}
-		next.ServeHTTP(w,r)
+		next.ServeHTTP(w, r)
 	})
 }

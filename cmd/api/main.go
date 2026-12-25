@@ -38,6 +38,14 @@ type config struct {
 		burst          int
 		enabled        bool
 		trustedProxies []netip.Prefix
+		// bffSharedSecret proves that a request comes from the website's own
+		// server, whose statement of the client address can then be trusted.
+		bffSharedSecret string
+	}
+	cloudinary struct {
+		cloudName string
+		apiKey    string
+		apiSecret string
 	}
 	realtime struct {
 		messageHistoryCapacity int
@@ -49,9 +57,18 @@ type application struct {
 	config         config
 	logger         *slog.Logger
 	models         data.Models
-	wg             sync.WaitGroup
+	wg             sync.WaitGroup // background work that uses the database
 	roomManager    *realtime.RoomManager
 	requestLimiter *clientRateLimiter
+	// accountLimiter and roomLimiter are keyed by principal, the others by
+	// the account whose password is being tried.
+	accountLimiter *clientRateLimiter
+	roomLimiter    *clientRateLimiter
+	// passwordLimiter also separates sign-in attempts by address.
+	passwordLimiter        *clientRateLimiter
+	accountPasswordLimiter *clientRateLimiter
+	// avatarUploader is nil when no image host is configured.
+	avatarUploader avatarUploader
 }
 
 func main() {
@@ -66,8 +83,8 @@ func main() {
 	flag.StringVar(&cfg.env, "env", "development", "Environment (development|staging|production)")
 	flag.StringVar(&cfg.db.dsn,
 		"db-dsn",
-		os.Getenv("DATABASE_URL"),
-		"PostgreSQL DSN",
+		"",
+		"PostgreSQL DSN (default: the DATABASE_URL environment variable)",
 	)
 	flag.Float64Var(&cfg.limiter.rps, "limiter-rps", 2, "Rate limiter maximum requests per second")
 	flag.IntVar(&cfg.limiter.burst, "limiter-burst", 4, "Rate limiter maximum burst")
@@ -95,10 +112,17 @@ func main() {
 		"Trusted CORS origins (comma separated)",
 	)
 	flag.Parse()
+	// Not a flag default, because -help prints defaults.
+	if cfg.db.dsn == "" {
+		cfg.db.dsn = os.Getenv("DATABASE_URL")
+	}
 	cfg.realtime.bots, err = loadBotProviderConfig(os.Getenv)
 	if err != nil {
 		log.Fatal(err)
 	}
+	cfg.cloudinary.cloudName = strings.TrimSpace(os.Getenv("CLOUDINARY_CLOUD_NAME"))
+	cfg.cloudinary.apiKey = strings.TrimSpace(os.Getenv("CLOUDINARY_API_KEY"))
+	cfg.cloudinary.apiSecret = strings.TrimSpace(os.Getenv("CLOUDINARY_API_SECRET"))
 	cfg.cors.trustedOrigins, err = parseTrustedOrigins(corsTrustedOrigins)
 	if err != nil {
 		log.Fatal(err)
@@ -110,11 +134,19 @@ func main() {
 	if err := validateLimiterConfig(cfg); err != nil {
 		log.Fatal(err)
 	}
+	cfg.limiter.bffSharedSecret = strings.TrimSpace(os.Getenv("BFF_SHARED_SECRET"))
+	if err := validateBFFSharedSecret(cfg.limiter.bffSharedSecret); err != nil {
+		log.Fatal(err)
+	}
 	if cfg.realtime.messageHistoryCapacity <= 0 {
 		log.Fatal("message-history-capacity must be greater than zero")
 	}
 	if cfg.realtime.maxRooms <= 0 {
 		log.Fatal("max-rooms must be greater than zero")
+	}
+	avatarUploader, err := newAvatarUploader(cfg)
+	if err != nil {
+		log.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	ctx := context.Background()
@@ -123,7 +155,10 @@ func main() {
 		logger.Error(err.Error())
 		os.Exit(1)
 	}
-	runMigrations(cfg.db.dsn)
+	if err := runMigrations(migrationsSource, cfg.db.dsn); err != nil {
+		logger.Error(err.Error())
+		os.Exit(1)
+	}
 
 	defer db.Close()
 	logger.Info("database connection pool established")
@@ -155,6 +190,13 @@ func main() {
 		models:         models,
 		roomManager:    roomManager,
 		requestLimiter: newClientRateLimiter(cfg.limiter.rps, cfg.limiter.burst),
+
+		accountLimiter:  newClientRateLimiter(accountLimiterRPS, accountLimiterBurst),
+		roomLimiter:     newClientRateLimiter(roomLimiterRPS, roomLimiterBurst),
+		passwordLimiter: newClientRateLimiter(passwordLimiterRPS, passwordLimiterMaxFailed),
+		avatarUploader:  avatarUploader,
+
+		accountPasswordLimiter: newClientRateLimiter(accountPasswordLimiterRPS, accountPasswordLimiterBurst),
 	}
 	app.abandonStaleGames(ctx)
 	err = app.serve()

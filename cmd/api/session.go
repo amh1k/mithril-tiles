@@ -42,3 +42,17 @@ func (app *application) handleGetSession(w http.ResponseWriter, r *http.Request)
 		app.serverErrorResponse(w, r, err)
 	}
 }
+
+// handleDeleteSession signs out: it revokes the token of this request only.
+func (app *application) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	token, ok := bearerToken(r)
+	if !ok {
+		app.authenticationRequiredResponse(w, r)
+		return
+	}
+	if err := app.models.Tokens.Revoke(token); err != nil {
+		app.serverErrorResponse(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

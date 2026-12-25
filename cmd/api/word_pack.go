@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 
 	"mithrilTiles.abdulmoiz.net/internal/data"
@@ -141,6 +140,13 @@ func (app *application) deleteWordPackHandler(w http.ResponseWriter, r *http.Req
 		switch {
 		case errors.Is(err, data.ErrRecordNotFound):
 			app.notFoundResponse(w, r)
+		case errors.Is(err, data.ErrWordPackInUse):
+			app.errorResponse(
+				w,
+				r,
+				http.StatusConflict,
+				"this word pack was used in a game and cannot be deleted; deactivate it instead",
+			)
 		default:
 			app.serverErrorResponse(w, r, err)
 		}
@@ -155,14 +161,16 @@ func (app *application) deleteWordPackHandler(w http.ResponseWriter, r *http.Req
 	}
 }
 
-func (app *application)getWordPackById(w http.ResponseWriter, r *http.Request) {
+func (app *application) getWordPackById(w http.ResponseWriter, r *http.Request) {
 	id, err := app.readIDParam(r)
 	if err != nil {
-		fmt.Println("Word pack not found") 
 		app.notFoundResponse(w, r)
 		return
 	}
 	wordPack, err := app.models.WordPacks.Get(id)
+	if err == nil && !wordPack.IsActive && !app.contextGetPrincipal(r).IsAdmin() {
+		err = data.ErrRecordNotFound
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, data.ErrRecordNotFound):
@@ -172,24 +180,20 @@ func (app *application)getWordPackById(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	err = app.writeJSON(w, http.StatusOK, envelope{
-		"word-pack":wordPack,
-	}, nil)
+	err = app.writeJSON(w, http.StatusOK, envelope{"word-pack": wordPack}, nil)
 	if err != nil {
 		app.serverErrorResponse(w, r, err)
-
 	}
-
 }
-func(app *application)getAllWordPacks(w http.ResponseWriter, r *http.Request) {
-	wordpacks, err := app.models.WordPacks.GetAllWordPack()
+
+func (app *application) getAllWordPacks(w http.ResponseWriter, r *http.Request) {
+	wordPacks, err := app.models.WordPacks.GetAll(app.contextGetPrincipal(r).IsAdmin())
 	if err != nil {
 		app.serverErrorResponse(w, r, err)
+		return
 	}
-	err = app.writeJSON(w, http.StatusOK, envelope{
-		"word-packs": wordpacks,
-	}, nil)
+	err = app.writeJSON(w, http.StatusOK, envelope{"word-packs": wordPacks}, nil)
 	if err != nil {
-		app.serverErrorResponse(w,r, err)
+		app.serverErrorResponse(w, r, err)
 	}
 }

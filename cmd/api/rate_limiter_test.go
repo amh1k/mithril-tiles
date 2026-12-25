@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -8,6 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"mithrilTiles.abdulmoiz.net/internal/data"
 )
 
 func TestRateLimitMiddleware(t *testing.T) {
@@ -193,5 +197,124 @@ func TestLimiterConfiguration(t *testing.T) {
 	}
 	if _, err := parseTrustedProxyCIDRs("not-a-cidr"); err == nil {
 		t.Fatal("expected invalid proxy CIDR to be rejected")
+	}
+}
+
+func TestClientRateLimiterIsBounded(t *testing.T) {
+	limiter := newClientRateLimiter(0.01, 1)
+	limiter.maxClients = 3
+
+	for i := range 10 {
+		if allowed, _ := limiter.allow(fmt.Sprintf("client-%d", i)); !allowed {
+			t.Fatalf("new client %d was refused", i)
+		}
+	}
+	if len(limiter.clients) != 3 || limiter.recent.Len() != 3 {
+		t.Fatalf("expected 3 entries, got %d and %d", len(limiter.clients), limiter.recent.Len())
+	}
+	if allowed, _ := limiter.allow("client-9"); allowed {
+		t.Fatal("a recent client lost its limit")
+	}
+}
+
+func TestClientRateLimiterKeepsSlowBuckets(t *testing.T) {
+	now := time.Unix(1_000, 0)
+	limiter := newClientRateLimiter(1.0/60, 10)
+	limiter.now = func() time.Time { return now }
+	for range 10 {
+		limiter.allow("account")
+	}
+
+	now = now.Add(rateLimiterClientTTL + rateLimiterCleanupInterval)
+	allowedCount := 0
+	for range 10 {
+		if allowed, _ := limiter.allow("account"); allowed {
+			allowedCount++
+		}
+	}
+	if allowedCount != 4 {
+		t.Fatalf("expected 4 refilled tokens after 4 minutes, got %d", allowedCount)
+	}
+
+	limiter.reset("account")
+	if allowed, _ := limiter.allow("account"); !allowed {
+		t.Fatal("expected a reset bucket to allow requests")
+	}
+}
+
+func TestRateLimitAddress(t *testing.T) {
+	const secret = "0123456789abcdef0123456789abcdef"
+	tests := []struct {
+		name       string
+		configured string
+		remote     string
+		sent       string
+		clientIPs  []string
+		want       string
+	}{
+		{"direct client", "", "203.0.113.10:1", "", nil, "203.0.113.10"},
+		{"IPv6 grouped by /64", "", "[2001:db8:1:2:3:4:5:6]:1", "", nil, "2001:db8:1:2::/64"},
+		{"IPv4 mapped", "", "[::ffff:203.0.113.10]:1", "", nil, "203.0.113.10"},
+		{"valid secret", secret, "203.0.113.10:1", secret, []string{"198.51.100.7"}, "198.51.100.7"},
+		{"valid secret with IPv6", secret, "203.0.113.10:1", secret, []string{"2001:db8::1"}, "2001:db8::/64"},
+		{"wrong secret", secret, "203.0.113.10:1", secret + "x", []string{"198.51.100.7"}, "203.0.113.10"},
+		{"missing secret", secret, "203.0.113.10:1", "", []string{"198.51.100.7"}, "203.0.113.10"},
+		{"secret not configured", "", "203.0.113.10:1", "", []string{"198.51.100.7"}, "203.0.113.10"},
+		{"short secret ignored", "short", "203.0.113.10:1", "short", []string{"198.51.100.7"}, "203.0.113.10"},
+		{"invalid address", secret, "203.0.113.10:1", secret, []string{"nonsense"}, "203.0.113.10"},
+		{"address list", secret, "203.0.113.10:1", secret, []string{"198.51.100.7, 198.51.100.8"}, "203.0.113.10"},
+		{"repeated header", secret, "203.0.113.10:1", secret, []string{"198.51.100.7", "198.51.100.8"}, "203.0.113.10"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			app := &application{}
+			app.config.limiter.bffSharedSecret = test.configured
+			request := httptest.NewRequest(http.MethodPost, "/v1/users/login", nil)
+			request.RemoteAddr = test.remote
+			if test.sent != "" {
+				request.Header.Set(bffSecretHeader, test.sent)
+			}
+			for _, clientIP := range test.clientIPs {
+				request.Header.Add(bffClientIPHeader, clientIP)
+			}
+			if got := app.rateLimitAddress(request); got != test.want {
+				t.Fatalf("got %q, want %q", got, test.want)
+			}
+		})
+	}
+
+	if validateBFFSharedSecret("short") == nil {
+		t.Fatal("expected a short secret to be rejected at startup")
+	}
+	if err := validateBFFSharedSecret(""); err != nil {
+		t.Fatalf("expected the secret to be optional: %v", err)
+	}
+}
+
+func TestLimitPrincipalSeparatesPeopleOnOneAddress(t *testing.T) {
+	app := &application{}
+	app.config.limiter.enabled = true
+	limiter := newClientRateLimiter(0.01, 1)
+	handler := app.limitPrincipal(limiter, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	id := uuid.New()
+	user := data.NewUserPrincipal(&data.User{ID: id})
+	guest := data.NewGuestPrincipal(&data.GuestSession{ID: id})
+	for i, step := range []struct {
+		principal *data.Principal
+		want      int
+	}{
+		{user, http.StatusOK},
+		{user, http.StatusTooManyRequests},
+		{guest, http.StatusOK},
+	} {
+		request := httptest.NewRequest(http.MethodPost, "/", nil)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, app.contextSetPrincipal(request, step.principal))
+		if response.Code != step.want {
+			t.Fatalf("step %d: got %d, want %d", i, response.Code, step.want)
+		}
 	}
 }

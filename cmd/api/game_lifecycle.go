@@ -1,13 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -341,6 +342,10 @@ func (s *gameLifecycleService) EndRound(
 
 	for i := range request.Scores {
 		score := &request.Scores[i]
+		if score.Points == 0 {
+			// Every row states a reason for points, and there were none.
+			continue
+		}
 		participantID, err := s.models.GameParticipants.GetIDForPrincipal(
 			ctx,
 			tx,
@@ -392,10 +397,9 @@ func (s *gameLifecycleService) EndGame(
 	if len(request.Scores) == 0 {
 		return nil, nonRetryableError("at least one final score is required")
 	}
-	scores := append([]realtime.PlayerFinalScore(nil), request.Scores...)
-	seenPrincipals := make(map[string]struct{}, len(scores))
-	for i := range scores {
-		principal := scores[i].Principal
+	seenPrincipals := make(map[string]struct{}, len(request.Scores))
+	for i := range request.Scores {
+		principal := request.Scores[i].Principal
 		if principal.ID() == uuid.Nil {
 			return nil, nonRetryableError(
 				"final score %d has an invalid principal",
@@ -411,15 +415,6 @@ func (s *gameLifecycleService) EndGame(
 		}
 		seenPrincipals[key] = struct{}{}
 	}
-
-	sort.SliceStable(scores, func(i, j int) bool {
-		if scores[i].Points != scores[j].Points {
-			return scores[i].Points > scores[j].Points
-		}
-		left := fmt.Sprintf("%s:%s", scores[i].Principal.Type, scores[i].Principal.ID())
-		right := fmt.Sprintf("%s:%s", scores[j].Principal.Type, scores[j].Principal.ID())
-		return left < right
-	})
 
 	tx, err := s.models.BeginTransaction(ctx)
 	if err != nil {
@@ -456,9 +451,9 @@ func (s *gameLifecycleService) EndGame(
 		)
 	}
 
-	finalScores := make([]*data.GameFinalScore, 0, len(scores))
-	for i := range scores {
-		score := &scores[i]
+	finalScores := make([]*data.GameFinalScore, 0, len(request.Scores))
+	for i := range request.Scores {
+		score := &request.Scores[i]
 		participantID, err := s.models.GameParticipants.GetIDForPrincipal(
 			ctx,
 			tx,
@@ -481,14 +476,13 @@ func (s *gameLifecycleService) EndGame(
 			GameID:        game.ID,
 			ParticipantID: participantID,
 			FinalScore:    score.Points,
-			FinalRank:     len(finalScores) + 1,
-			IsWinner:      len(finalScores) == 0,
 		})
 	}
 	if len(finalScores) == 0 {
 		return nil, nonRetryableError("no final score belongs to a participant of game %s", game.ID)
 	}
 
+	rankFinalScores(finalScores)
 	finalScores, err = s.models.GameFinalScores.InsertManyWithTx(
 		ctx,
 		tx,
@@ -518,6 +512,25 @@ func (s *gameLifecycleService) EndGame(
 		GameID:      game.ID,
 		FinalScores: finalScores,
 	}, nil
+}
+
+// rankFinalScores sorts the scores as they are read back later, and ranks them.
+// Equal points share a rank, and the ranks after a tie are skipped (1, 1, 3).
+// Everybody with the most points wins, unless nobody has any.
+func rankFinalScores(scores []*data.GameFinalScore) {
+	slices.SortFunc(scores, func(a, b *data.GameFinalScore) int {
+		return cmp.Or(
+			cmp.Compare(b.FinalScore, a.FinalScore),
+			bytes.Compare(a.ParticipantID[:], b.ParticipantID[:]),
+		)
+	})
+	for i, score := range scores {
+		score.FinalRank = i + 1
+		if i > 0 && score.FinalScore == scores[i-1].FinalScore {
+			score.FinalRank = scores[i-1].FinalRank
+		}
+		score.IsWinner = score.FinalRank == 1 && score.FinalScore > 0
+	}
 }
 
 func (s *gameLifecycleService) AbandonGame(
