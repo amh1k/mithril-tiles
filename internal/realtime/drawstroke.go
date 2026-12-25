@@ -9,8 +9,9 @@ import (
 )
 
 // maxCanvasStrokes is how much of a drawing is kept for players who join late.
-// Beyond it the oldest strokes are dropped.
-const maxCanvasStrokes = 2000
+// It fits a round of a client that sends 60 strokes per second. Beyond it the
+// oldest strokes are dropped.
+const maxCanvasStrokes = 4000
 
 type DrawStroke struct {
 	ActorID   uuid.UUID `json:"actor_id"`

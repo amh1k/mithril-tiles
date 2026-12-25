@@ -301,6 +301,13 @@ func TestRoomSendsStopWhenTheRoomCloses(t *testing.T) {
 	}
 }
 
+func TestCanvasFitsAWholeRound(t *testing.T) {
+	const strokesPerSecond = 60 // of our client
+	if needed := int(DefaultRoomSettings().RoundDuration.Seconds()) * strokesPerSecond; maxCanvasStrokes < needed {
+		t.Fatalf("the canvas keeps %d strokes, a round can have %d", maxCanvasStrokes, needed)
+	}
+}
+
 func TestCanvasKeepsTheLatestStrokesOnly(t *testing.T) {
 	room, err := NewRoomUnitTest("canvas")
 	if err != nil {
