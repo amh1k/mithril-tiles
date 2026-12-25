@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -83,7 +85,7 @@ func servePlayer(ctx context.Context, conn *websocket.Conn, room *Room, principa
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			fmt.Printf("panic in servePlayer: %v\n", recovered)
+			slog.Error("connection panicked", "room_code", room.roomCode, "panic", recovered, "stack", string(debug.Stack()))
 			served = true
 			status, reason = websocket.StatusInternalError, "internal server error"
 		}
