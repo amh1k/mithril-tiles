@@ -1,12 +1,15 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { Bot, LoaderCircle, Pencil, Plus, Trash2, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { TextField } from "@/components/ui/text-field";
+import {
+  AdminForm,
+  CheckField,
+  LedgerRow,
+  SelectField,
+} from "@/features/admin/admin-ui";
 import {
   botProfileMutationSchema,
   botProfilesResponseSchema,
@@ -168,65 +171,112 @@ export function BotProfileDashboard() {
     }
   }
 
+  function changeForm(change: Partial<BotProfileForm>) {
+    setFormValues((values) => ({ ...values, ...change }));
+  }
+
   return (
     <>
-      <div className="mb-5 flex justify-end">
-        <Button className="h-10 bg-[#2b1e12] px-4 text-[#bba88d] hover:bg-[#5d542b]" onClick={openCreateForm} type="button">
-          <Plus aria-hidden="true" />
-          Create bot
-        </Button>
+      <div className="admin__toolbar">
+        <Button onClick={openCreateForm}>Create bot</Button>
       </div>
 
-      {errorMessage && <p className="mb-4 rounded-lg border border-[#946440] bg-[#2b1e12]/90 px-4 py-3 text-sm text-[#f0d9b5]" role="alert">{errorMessage}</p>}
-
-      {formMode && (
-        <Card className="mb-6 border border-[#946440]/70 bg-[#bba88d]/95 text-[#2b1e12] shadow-[0_12px_32px_rgba(43,30,18,0.2)]">
-          <CardHeader className="flex-row items-center justify-between gap-4">
-            <CardTitle>{formMode === "create" ? "Create bot profile" : "Edit bot profile"}</CardTitle>
-            <Button className="text-[#5d542b] hover:bg-[#946440]/20" onClick={closeForm} size="icon-sm" type="button" variant="ghost">
-              <X aria-hidden="true" />
-              <span className="sr-only">Close form</span>
-            </Button>
-          </CardHeader>
-          <CardContent>
-            <form className="grid gap-4" onSubmit={handleSubmit}>
-              <TextField label="Name" name="name" value={formValues.name} onChange={(name) => setFormValues((values) => ({ ...values, name }))} />
-              <div className="grid gap-2">
-                <Label htmlFor="bot-difficulty">Difficulty</Label>
-                <select className="h-10 rounded-lg border border-[#946440]/70 bg-[#f4e7c8]/65 px-3 text-sm text-[#2b1e12] outline-none focus:border-[#5d542b] focus:ring-2 focus:ring-[#946440]/35" id="bot-difficulty" onChange={(event) => setFormValues((values) => ({ ...values, difficulty: event.target.value as BotProfileMutation["difficulty"] }))} value={formValues.difficulty}>
-                  <option value="easy">Easy</option><option value="normal">Normal</option><option value="hard">Hard</option><option value="custom">Custom</option>
-                </select>
-              </div>
-              <TextField label="Behavior style" name="behavior-style" value={formValues.behavior_style} onChange={(behavior_style) => setFormValues((values) => ({ ...values, behavior_style }))} />
-              <TextField label="Avatar URL (optional)" name="avatar-url" type="url" value={formValues.avatar_url} onChange={(avatar_url) => setFormValues((values) => ({ ...values, avatar_url }))} />
-              <label className="flex items-center gap-3 text-sm font-medium"><input checked={formValues.is_active} className="size-4 accent-[#5d542b]" onChange={(event) => setFormValues((values) => ({ ...values, is_active: event.target.checked }))} type="checkbox" />Make this bot available in room lobbies</label>
-              <div className="flex justify-end gap-3">
-                <Button className="border-[#946440] text-[#5d542b] hover:bg-[#946440]/20" onClick={closeForm} type="button" variant="outline">Cancel</Button>
-                <Button className="bg-[#2b1e12] text-[#bba88d] hover:bg-[#5d542b]" disabled={isSaving} type="submit">
-                  {isSaving && <LoaderCircle className="animate-spin" aria-hidden="true" />}
-                  {formMode === "create" ? "Create bot" : "Save changes"}
-                </Button>
-              </div>
-            </form>
-          </CardContent>
-        </Card>
+      {errorMessage && (
+        <p className="field__error" role="alert">
+          {errorMessage}
+        </p>
       )}
 
-      {status === "loading" ? <p className="text-center text-sm text-[#f4e7c8]">Loading bot profiles…</p> : null}
-      {status === "failed" ? <Card className="border border-[#946440]/55 bg-[#bba88d]/85 text-center text-[#5d542b]"><CardContent className="py-10">Bot profiles could not be loaded. Please try again shortly.</CardContent></Card> : null}
-      {status === "ready" && botProfiles.length === 0 ? <Card className="border border-dashed border-[#946440]/70 bg-[#bba88d]/65 text-center text-[#5d542b]"><CardContent className="py-10">No bot profiles have been created yet.</CardContent></Card> : null}
-      {status === "ready" && botProfiles.length > 0 ? <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{botProfiles.map((botProfile) => <BotProfileCard botProfile={botProfile} deleting={deletingBotID === botProfile.id} key={botProfile.id} onDelete={() => void handleDelete(botProfile)} onEdit={() => openEditForm(botProfile)} />)}</div> : null}
+      {formMode && (
+        <AdminForm
+          closeLabel="Close form"
+          isSaving={isSaving}
+          onClose={closeForm}
+          onSubmit={handleSubmit}
+          submitLabel={formMode === "create" ? "Create bot" : "Save changes"}
+          title={formMode === "create" ? "Create bot profile" : "Edit bot profile"}
+        >
+          <TextField
+            label="Name"
+            onChange={(event) => changeForm({ name: event.target.value })}
+            value={formValues.name}
+          />
+          <SelectField
+            label="Difficulty"
+            onChange={(event) =>
+              changeForm({
+                difficulty: event.target
+                  .value as BotProfileMutation["difficulty"],
+              })
+            }
+            value={formValues.difficulty}
+          >
+            <option value="easy">Easy</option>
+            <option value="normal">Normal</option>
+            <option value="hard">Hard</option>
+            <option value="custom">Custom</option>
+          </SelectField>
+          <TextField
+            label="Behavior style"
+            onChange={(event) =>
+              changeForm({ behavior_style: event.target.value })
+            }
+            value={formValues.behavior_style}
+          />
+          <TextField
+            label="Avatar URL (optional)"
+            onChange={(event) => changeForm({ avatar_url: event.target.value })}
+            type="url"
+            value={formValues.avatar_url}
+          />
+          <CheckField
+            checked={formValues.is_active}
+            label="Make this bot available in room lobbies"
+            onChange={(event) => changeForm({ is_active: event.target.checked })}
+          />
+        </AdminForm>
+      )}
+
+      {status === "loading" && (
+        <p className="ledger__empty" role="status">
+          Loading bot profiles…
+        </p>
+      )}
+      {status === "failed" && (
+        <p className="ledger__empty" role="alert">
+          Bot profiles could not be loaded. Please try again shortly.
+        </p>
+      )}
+      {status === "ready" && botProfiles.length === 0 && (
+        <p className="ledger__empty">No bot profiles have been created yet.</p>
+      )}
+      {status === "ready" && botProfiles.length > 0 && (
+        <ul className="ledger">
+          {botProfiles.map((botProfile) => (
+            <LedgerRow
+              isActive={botProfile.is_active}
+              isDeleting={deletingBotID === botProfile.id}
+              key={botProfile.id}
+              name={botProfile.name}
+              onDelete={() => void handleDelete(botProfile)}
+              onEdit={() => openEditForm(botProfile)}
+            >
+              <dl className="ledger__facts">
+                <div>
+                  <dt>Difficulty</dt>
+                  <dd>{botProfile.difficulty}</dd>
+                </div>
+                <div>
+                  <dt>Style</dt>
+                  <dd>{botProfile.behavior_style}</dd>
+                </div>
+              </dl>
+            </LedgerRow>
+          ))}
+        </ul>
+      )}
     </>
   );
-}
-
-function TextField({ label, name, onChange, type = "text", value }: { label: string; name: string; onChange: (value: string) => void; type?: string; value: string }) {
-  const id = `bot-profile-${name}`;
-  return <div className="grid gap-2"><Label htmlFor={id}>{label}</Label><Input className="border-[#946440]/70 bg-[#f4e7c8]/65 text-[#2b1e12] focus-visible:border-[#5d542b]" id={id} onChange={(event) => onChange(event.target.value)} type={type} value={value} /></div>;
-}
-
-function BotProfileCard({ botProfile, deleting, onDelete, onEdit }: { botProfile: BotProfile; deleting: boolean; onDelete: () => void; onEdit: () => void }) {
-  return <Card className="relative overflow-hidden rounded-t-[6rem] border border-[#946440]/75 bg-[linear-gradient(145deg,rgba(244,231,200,0.9),rgba(187,168,141,0.82)_45%,rgba(148,100,64,0.58)),url('/textures/parchment-background.png')] bg-cover text-[#2b1e12] shadow-[0_16px_32px_rgba(43,30,18,0.28)]"><CardHeader className="pt-7"><div className="flex items-start justify-between gap-3"><span className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${botProfile.is_active ? "border-[#6e6c34]/60 bg-[#6e6c34]/15 text-[#394017]" : "border-[#946440]/60 bg-[#946440]/15 text-[#5d3c28]"}`}>{botProfile.is_active ? "Active" : "Inactive"}</span><div className="flex gap-1"><Button aria-label={`Edit ${botProfile.name}`} className="text-[#5d542b] hover:bg-[#946440]/20" onClick={onEdit} size="icon-sm" type="button" variant="ghost"><Pencil aria-hidden="true" /></Button><Button aria-label={`Delete ${botProfile.name}`} className="text-[#763a2b] hover:bg-[#763a2b]/15" disabled={deleting} onClick={onDelete} size="icon-sm" type="button" variant="ghost">{deleting ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Trash2 aria-hidden="true" />}</Button></div></div><CardTitle className="mt-3 flex items-center gap-2 text-xl"><Bot className="size-5 text-[#5d542b]" aria-hidden="true" />{botProfile.name}</CardTitle></CardHeader><CardContent><dl className="grid gap-2 text-sm"><div className="flex justify-between gap-4"><dt className="text-[#5d542b]">Difficulty</dt><dd className="font-medium capitalize">{botProfile.difficulty}</dd></div><div className="flex justify-between gap-4"><dt className="text-[#5d542b]">Style</dt><dd className="font-medium">{botProfile.behavior_style}</dd></div></dl></CardContent></Card>;
 }
 
 function readErrorMessage(body: unknown): string {
