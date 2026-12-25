@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -98,6 +99,12 @@ func (c *wsClient) await(text string) string {
 		return false
 	})
 	return found
+}
+
+func (c *wsClient) has(text string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.ContainsFunc(c.messages, func(message string) bool { return strings.Contains(message, text) })
 }
 
 func (c *wsClient) awaitClose(code websocket.StatusCode) {
