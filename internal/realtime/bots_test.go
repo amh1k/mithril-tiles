@@ -173,3 +173,45 @@ func TestBotsPlayOnWhenTheAILimitIsReached(t *testing.T) {
 		t.Errorf("reaching the limit was logged as a failure: %s", logs)
 	}
 }
+
+func TestBotsGuessFromTheWordPackWithoutAI(t *testing.T) {
+	provider := DeterministicGuessProvider{}
+	input := GuessInput{MaskedWord: "___ ___a_", Vocabulary: []string{"Castle", "Ice Cream", "ice crown", "tree"}}
+	if guess, err := provider.Guess(t.Context(), input); err != nil || guess != "Ice Cream" {
+		t.Errorf("guessed %q, %v", guess, err)
+	}
+	input.PreviousGuesses = []string{"ice cream"}
+	if guess, _ := provider.Guess(t.Context(), input); guess != "" {
+		t.Errorf("guessed %q again", guess)
+	}
+
+	// The word of the fake game is "castle", which is not a built-in one.
+	settings := fastSettings()
+	settings.RoundDuration = time.Hour
+	lifecycle := vocabularyLifecycle{&fakeLifecycle{}, []string{"river", "castle"}}
+	room := newRunningRoom(t, lifecycle, settings)
+	host := guest("Host")
+	join(t, room, host)
+	botID := addBot(t, room, host, "Bot")
+	room.inspect(func() bool { // the bot has drawn already
+		room.trackDrawers[principalScoreKey{Type: data.PrincipalBot, ID: botID}] = true
+		return true
+	})
+	if err := startGame(room, host); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the bot scores", func() bool { return room.inspect(func() bool { return room.correctGuesses == 1 }) })
+}
+
+type vocabularyLifecycle struct {
+	*fakeLifecycle
+	words []string
+}
+
+func (l vocabularyLifecycle) StartGame(ctx context.Context, request GamePersistenceRequest) (*GamePersistenceResult, error) {
+	result, err := l.fakeLifecycle.StartGame(ctx, request)
+	if err == nil {
+		result.BotVocabulary = l.words
+	}
+	return result, err
+}

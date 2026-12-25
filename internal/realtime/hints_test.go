@@ -57,9 +57,6 @@ func TestProviderGuessMatchingCountsRunes(t *testing.T) {
 	if got := validProviderGuess("____", "żó", nil); got != "" {
 		t.Fatalf("expected guess with the wrong letter count to be rejected, got %q", got)
 	}
-	if got := deterministicTemplateGuess("t__e", nil); got != "tree" {
-		t.Fatalf("expected template guess tree, got %q", got)
-	}
 }
 
 func TestRequiredRevealedLettersNeverExceedsWhatHintsShow(t *testing.T) {

@@ -3,7 +3,9 @@ package realtime
 import (
 	"context"
 	"fmt"
+	"math/rand"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -15,11 +17,15 @@ type GuessInput struct {
 	MaskedWord      string
 	Strokes         []DrawStroke
 	PreviousGuesses []string
+	Vocabulary      []string // for guesses without AI; not sent to providers
 }
 
 type GuessProvider interface {
 	Guess(ctx context.Context, input GuessInput) (string, error)
 }
+
+// DeterministicGuessProvider guesses words of the pack that fit the mask. It
+// does not look at the drawing.
 type DeterministicGuessProvider struct{}
 
 func (DeterministicGuessProvider) Guess(ctx context.Context, input GuessInput) (string, error) {
@@ -31,7 +37,18 @@ func (DeterministicGuessProvider) Guess(ctx context.Context, input GuessInput) (
 	for _, guess := range input.PreviousGuesses {
 		attempted[strings.ToLower(strings.TrimSpace(guess))] = struct{}{}
 	}
-	return deterministicTemplateGuess(input.MaskedWord, attempted), nil
+	fitting := slices.DeleteFunc(slices.Clone(input.Vocabulary), func(word string) bool {
+		return validProviderGuess(input.MaskedWord, word, attempted) == ""
+	})
+	if len(fitting) > 0 {
+		return fitting[rand.Intn(len(fitting))], nil
+	}
+	for _, candidate := range templateCandidates() {
+		if validProviderGuess(input.MaskedWord, candidate, attempted) != "" {
+			return candidate, nil
+		}
+	}
+	return "", nil
 }
 
 // Google answers requests for the retired gemini-2.5-flash with this model.

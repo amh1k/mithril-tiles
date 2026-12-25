@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -203,6 +202,7 @@ type Room struct {
 	submitGuess     chan SubmitGuessCommand
 	drawingProvider DrawingProvider
 	guessProvider   GuessProvider
+	botVocabulary   []string // set once, before the first round
 
 	//Scores
 	// Both hold recorded game participants only, so everything in them can be saved.
@@ -498,18 +498,19 @@ func (r *Room) startBotRuntimesForRound() {
 		r.botRuntimes[runtime.BotID] = runtime
 		isDrawer := runtime.BotID == drawerID
 		drawerWord := ""
+		vocabulary := r.botVocabulary
 		if isDrawer {
 			drawerWord = word
 		}
 		metadata := BotActionMetadata{GameID: gameID, RoundNo: roundNo, BotID: runtime.BotID}
-		r.goSafe("bot runtime", func() { r.runBotRuntime(ctx, runtime, metadata, isDrawer, drawerWord) })
+		r.goSafe("bot runtime", func() { r.runBotRuntime(ctx, runtime, metadata, isDrawer, drawerWord, vocabulary) })
 	}
 }
 
-func (r *Room) runBotRuntime(ctx context.Context, runtime *BotRuntime, metadata BotActionMetadata, isDrawer bool, word string) {
+func (r *Room) runBotRuntime(ctx context.Context, runtime *BotRuntime, metadata BotActionMetadata, isDrawer bool, word string, vocabulary []string) {
 	defer close(runtime.done)
 	if !isDrawer {
-		r.runGuesserRuntime(ctx, runtime, metadata)
+		r.runGuesserRuntime(ctx, runtime, metadata, vocabulary)
 		return
 	}
 	policy := behaviorPolicyFor(runtime.Profile)
@@ -587,7 +588,7 @@ func (r *Room) logBotFallback(ctx context.Context, action string, err error) {
 	}
 }
 
-func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metadata BotActionMetadata) {
+func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metadata BotActionMetadata, vocabulary []string) {
 	perception := BotPerception{RoundNo: metadata.RoundNo}
 	policy := behaviorPolicyFor(runtime.Profile)
 	attempted := make(map[string]struct{})
@@ -614,6 +615,7 @@ func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metad
 					MaskedWord:      perception.MaskedWord,
 					Strokes:         append([]DrawStroke(nil), perception.Strokes...),
 					PreviousGuesses: attemptedGuesses(attempted),
+					Vocabulary:      vocabulary,
 				}
 				guess := r.chooseBotGuess(ctx, input, attempted)
 				if guess == "" {
@@ -662,25 +664,6 @@ func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metad
 			}
 		}
 	}
-}
-
-func deterministicTemplateGuess(maskedWord string, attempted map[string]struct{}) string {
-	maskedWord = strings.ToLower(strings.TrimSpace(maskedWord))
-	if maskedWord == "" {
-		return ""
-	}
-
-	candidates := templateCandidates()
-	for _, candidate := range candidates {
-		if _, alreadyTried := attempted[candidate]; alreadyTried {
-			continue
-		}
-		if matchesMask(maskedWord, candidate) {
-			return candidate
-		}
-	}
-
-	return ""
 }
 
 func (r *Room) handleBotActionCompletion(completion botActionCompletion) {

@@ -104,6 +104,7 @@ func (r *Room) completeGameStart(request GamePersistenceRequest, result *GamePer
 	r.gameState = GameStateStarted
 	r.gameID = result.Game.ID
 	r.wordPackID = result.Game.WordPackID
+	r.botVocabulary = result.BotVocabulary
 	humansRemain := r.hasHumansLocked()
 	r.mu.Unlock()
 
