@@ -146,33 +146,145 @@ func ValidateAvatarURL(v *validator.Validator, avatarURL string) {
 	)
 }
 
+// userColumns avoids NULLs: deleted accounts have no email, handle or avatar.
+const userColumns = `
+	users.id,
+	users.created_at,
+	users.updated_at,
+	users.role,
+	users.account_status,
+	users.display_name,
+	COALESCE(users.handle, ''),
+	COALESCE(users.email, ''),
+	COALESCE(users.avatar_url, ''),
+	users.password`
+
+func scanUser(row pgx.Row) (*User, error) {
+	var user User
+	err := row.Scan(
+		&user.ID,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+		&user.Role,
+		&user.AccountStatus,
+		&user.DisplayName,
+		&user.Handle,
+		&user.Email,
+		&user.AvatarURL,
+		&user.Password.Hash,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrRecordNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+func mapUserError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.ConstraintName {
+		case "users_email_key", "users_email_lower_key":
+			return ErrDuplicateEmail
+		case "users_handle_key", "users_handle_lower_key":
+			return ErrDuplicateHandle
+		}
+	}
+	return err
+}
+
+// claimIdentity checks that no other account uses the email or handle in any
+// letter case. The unique indexes cannot be relied on for this, because they
+// are missing on databases that already held duplicates (migration 9). The
+// locks make concurrent claims of the same value wait for each other.
+func claimIdentity(ctx context.Context, tx pgx.Tx, id uuid.UUID, email, handle *string) error {
+	for _, claim := range []struct {
+		column    string
+		value     *string
+		duplicate error
+	}{
+		{"email", email, ErrDuplicateEmail},
+		{"handle", handle, ErrDuplicateHandle},
+	} {
+		if claim.value == nil {
+			continue
+		}
+		_, err := tx.Exec(
+			ctx,
+			`SELECT pg_advisory_xact_lock(hashtextextended('users.' || $1::text || ':' || lower($2::text), 0))`,
+			claim.column,
+			*claim.value,
+		)
+		if err != nil {
+			return err
+		}
+		var taken bool
+		err = tx.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM users WHERE lower(`+claim.column+`) = lower($1) AND id <> $2
+			)`,
+			*claim.value,
+			id,
+		).Scan(&taken)
+		if err != nil {
+			return err
+		}
+		if taken {
+			return claim.duplicate
+		}
+	}
+	return nil
+}
+
 func (m UserModel) Insert(user *User) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return pgx.BeginFunc(ctx, m.DB, func(tx pgx.Tx) error {
+		return insertUser(ctx, tx, user)
+	})
+}
+
+// InsertWithToken creates the account and signs it in, or does neither.
+func (m UserModel) InsertWithToken(user *User, ttl time.Duration) (*Token, error) {
+	token, err := generateToken(ttl, ScopeAuthentication)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err = pgx.BeginFunc(ctx, m.DB, func(tx pgx.Tx) error {
+		if err := insertUser(ctx, tx, user); err != nil {
+			return err
+		}
+		token.UserID = &user.ID
+		return insertToken(ctx, tx, token)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return token, nil
+}
+
+func insertUser(ctx context.Context, tx pgx.Tx, user *User) error {
+	if err := claimIdentity(ctx, tx, uuid.Nil, &user.Email, &user.Handle); err != nil {
+		return err
+	}
 	query := `
 	INSERT INTO users (display_name, handle, email, password, avatar_url)
 	VALUES ($1, $2, $3, $4, $5)
 	RETURNING id, role, account_status, created_at, updated_at`
 	args := []any{user.DisplayName, user.Handle, user.Email, user.Password.Hash, user.AvatarURL}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	err := m.DB.QueryRow(ctx, query, args...).Scan(
+	err := tx.QueryRow(ctx, query, args...).Scan(
 		&user.ID,
 		&user.Role,
 		&user.AccountStatus,
 		&user.CreatedAt,
 		&user.UpdatedAt,
 	)
-	if err != nil {
-		var pgErr *pgconn.PgError
-		switch {
-		case errors.As(err, &pgErr) && pgErr.ConstraintName == "users_email_key":
-			return ErrDuplicateEmail
-		case errors.As(err, &pgErr) && pgErr.ConstraintName == "users_handle_key":
-			return ErrDuplicateHandle
-		default:
-			return err
-		}
-	}
-	return nil
+	return mapUserError(err)
 }
 
 func (m UserModel) Delete(id uuid.UUID) error {
@@ -193,71 +305,26 @@ func (m UserModel) Delete(id uuid.UUID) error {
 
 }
 
+// GetByEmail finds an account by its email in any letter case. Older databases
+// can hold several matches: then the exact spelling wins, and after that the
+// oldest account.
 func (m UserModel) GetByEmail(email string) (*User, error) {
-	query := `
-	SELECT id, created_at, role, account_status, avatar_url,display_name, email, password, handle,updated_at
-	FROM users
-	WHERE email = $1`
-	var user User
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	err := m.DB.QueryRow(ctx, query, email).Scan(
-		&user.ID,
-		&user.CreatedAt,
-		&user.Role,
-		&user.AccountStatus,
-		&user.AvatarURL,
-		&user.DisplayName,
-		&user.Email,
-		&user.Password.Hash,
-		&user.Handle,
-		&user.UpdatedAt,
-	)
-	if err != nil {
-		switch {
-
-		case errors.Is(err, pgx.ErrNoRows):
-			return nil, ErrRecordNotFound
-		default:
-			return nil, err
-		}
-
-	}
-	return &user, nil
+	query := `
+	SELECT ` + userColumns + `
+	FROM users
+	WHERE lower(email) = lower($1)
+	ORDER BY email = $1 DESC, created_at, id
+	LIMIT 1`
+	return scanUser(m.DB.QueryRow(ctx, query, email))
 }
 
 func (m UserModel) Get(id uuid.UUID) (*User, error) {
-	query := `
-	SELECT id, created_at, role, account_status, avatar_url,display_name, email, password, handle,updated_at
-	FROM users
-	WHERE id = $1`
-	var user User
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	err := m.DB.QueryRow(ctx, query, id).Scan(
-		&user.ID,
-		&user.CreatedAt,
-		&user.Role,
-		&user.AccountStatus,
-		&user.AvatarURL,
-		&user.DisplayName,
-		&user.Email,
-		&user.Password.Hash,
-		&user.Handle,
-		&user.UpdatedAt,
-	)
-	if err != nil {
-		switch {
-
-		case errors.Is(err, pgx.ErrNoRows):
-			return nil, ErrRecordNotFound
-		default:
-			return nil, err
-		}
-
-	}
-	return &user, nil
-
+	query := `SELECT ` + userColumns + ` FROM users WHERE id = $1`
+	return scanUser(m.DB.QueryRow(ctx, query, id))
 }
 
 func (m UserModel) Update(user *User) error {
@@ -284,22 +351,16 @@ func (m UserModel) Update(user *User) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	err := m.DB.QueryRow(ctx, query, args...).Scan(&user.UpdatedAt)
-	if err != nil {
-		var pgErr *pgconn.PgError
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			return ErrRecordNotFound
-		case errors.As(err, &pgErr) && pgErr.ConstraintName == "users_email_key":
-			return ErrDuplicateEmail
-		case errors.As(err, &pgErr) && pgErr.ConstraintName == "users_handle_key":
-			return ErrDuplicateHandle
-		default:
+	return pgx.BeginFunc(ctx, m.DB, func(tx pgx.Tx) error {
+		if err := claimIdentity(ctx, tx, user.ID, &user.Email, &user.Handle); err != nil {
 			return err
 		}
-	}
-
-	return nil
+		err := tx.QueryRow(ctx, query, args...).Scan(&user.UpdatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrRecordNotFound
+		}
+		return mapUserError(err)
+	})
 }
 
 func (m UserModel) UpdateAvatar(ctx context.Context, id uuid.UUID, avatarURL string) error {
@@ -321,7 +382,7 @@ func (m UserModel) GetForToken(tokenScope, tokenPlaintext string) (*User, error)
 	tokenHash := sha256.Sum256([]byte(tokenPlaintext))
 
 	query := `
-	SELECT id, created_at, role, account_status, avatar_url,display_name, email, password, handle,updated_at
+	SELECT ` + userColumns + `
 	FROM users
 	INNER JOIN tokens
 	ON users.id = tokens.user_id
@@ -329,31 +390,7 @@ func (m UserModel) GetForToken(tokenScope, tokenPlaintext string) (*User, error)
 	AND tokens.scope = $2
 	AND tokens.expiry > $3
 	AND users.account_status = 'active'`
-	args := []any{tokenHash[:], tokenScope, time.Now()}
-
-	var user User
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	err := m.DB.QueryRow(ctx, query, args...).Scan(
-		&user.ID,
-		&user.CreatedAt,
-		&user.Role,
-		&user.AccountStatus,
-		&user.AvatarURL,
-		&user.DisplayName,
-		&user.Email,
-		&user.Password.Hash,
-		&user.Handle,
-		&user.UpdatedAt,
-	)
-	if err != nil {
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			return nil, ErrRecordNotFound
-		default:
-			return nil, err
-		}
-	}
-	return &user, nil
-
+	return scanUser(m.DB.QueryRow(ctx, query, tokenHash[:], tokenScope, time.Now()))
 }

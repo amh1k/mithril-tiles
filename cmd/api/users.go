@@ -13,6 +13,9 @@ import (
 	"mithrilTiles.abdulmoiz.net/internal/validator"
 )
 
+// sessionTTL is how long users and guests stay signed in.
+const sessionTTL = 3 * 24 * time.Hour
+
 func (app *application) registerUserHandler(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		DisplayName string `json:"display_name"`
@@ -54,7 +57,7 @@ func (app *application) registerUserHandler(w http.ResponseWriter, r *http.Reque
 		app.serverErrorResponse(w, r, err)
 		return
 	}
-	err = app.models.Users.Insert(user)
+	token, err := app.models.Users.InsertWithToken(user, sessionTTL)
 	if err != nil {
 		switch {
 		case errors.Is(err, data.ErrDuplicateEmail):
@@ -66,12 +69,6 @@ func (app *application) registerUserHandler(w http.ResponseWriter, r *http.Reque
 		default:
 			app.serverErrorResponse(w, r, err)
 		}
-		return
-	}
-
-	token, err := app.models.Tokens.New(user.ID, 3*24*time.Hour, data.ScopeAuthentication)
-	if err != nil {
-		app.serverErrorResponse(w, r, err)
 		return
 	}
 
@@ -95,7 +92,7 @@ func (app *application) loginUserHandler(w http.ResponseWriter, r *http.Request)
 		return
 
 	}
-	user, err := app.models.Users.GetByEmail(input.Email)
+	user, err := app.models.Users.GetByEmail(strings.TrimSpace(input.Email))
 	if err != nil {
 		switch {
 		case errors.Is(err, data.ErrRecordNotFound):
@@ -114,7 +111,7 @@ func (app *application) loginUserHandler(w http.ResponseWriter, r *http.Request)
 		app.invalidCredentialsResponse(w, r)
 		return
 	}
-	token, err := app.models.Tokens.New(user.ID, 3*24*time.Hour, data.ScopeAuthentication)
+	token, err := app.models.Tokens.New(user.ID, sessionTTL, data.ScopeAuthentication)
 	if err != nil {
 		app.serverErrorResponse(w, r, err)
 		return

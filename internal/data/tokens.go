@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"mithrilTiles.abdulmoiz.net/internal/validator"
 )
@@ -71,15 +72,20 @@ func (m TokenModel) NewForGuest(guestSessionID uuid.UUID, ttl time.Duration) (*T
 }
 
 func (m TokenModel) Insert(token *Token) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return pgx.BeginFunc(ctx, m.DB, func(tx pgx.Tx) error {
+		return insertToken(ctx, tx, token)
+	})
+}
+
+func insertToken(ctx context.Context, tx pgx.Tx, token *Token) error {
 	query := `
 	INSERT INTO tokens (hash, user_id, guest_session_id, expiry, scope)
 	VALUES ($1, $2, $3, $4, $5)`
 	args := []any{token.Hash, token.UserID, token.GuestSessionID, token.Expiry, token.Scope}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_, err := m.DB.Exec(ctx, query, args...)
+	_, err := tx.Exec(ctx, query, args...)
 	return err
-
 }
 
 func (m TokenModel) DeleteAllForUser(scope string, userID uuid.UUID) error {

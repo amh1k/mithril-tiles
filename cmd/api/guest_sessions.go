@@ -3,7 +3,6 @@ package main
 import (
 	"net/http"
 	"strings"
-	"time"
 
 	"mithrilTiles.abdulmoiz.net/internal/data"
 	"mithrilTiles.abdulmoiz.net/internal/validator"
@@ -28,16 +27,10 @@ func (app *application) createGuestSessionHandler(w http.ResponseWriter, r *http
 		return
 	}
 
-	guestSession := &data.GuestSession{
+	session := &data.GuestSession{
 		DisplayName: input.DisplayName,
 	}
-	session, err := app.models.GuestSessions.Insert(guestSession)
-	if err != nil {
-		app.serverErrorResponse(w, r, err)
-		return
-	}
-
-	token, err := app.models.Tokens.NewForGuest(session.ID, 3*24*time.Hour)
+	token, err := app.models.GuestSessions.InsertWithToken(session, sessionTTL)
 	if err != nil {
 		app.serverErrorResponse(w, r, err)
 		return
