@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type GuessInput struct {
@@ -311,15 +312,27 @@ func attemptedGuesses(attempted map[string]struct{}) []string {
 	return guesses
 }
 
-func validProviderGuess(maskedWord, guess string, attempted map[string]struct{}) string {
-	guess = strings.ToLower(strings.TrimSpace(guess))
-	if guess == "" || !matchesMask(strings.TrimSpace(maskedWord), guess) {
+// validProviderGuess returns the reply as a guess if it fits the masked word and
+// is new. The reply may come from an AI model: "Tree." counts as "tree", while
+// anything that is not just a word of the right length is refused.
+func validProviderGuess(maskedWord, reply string, attempted map[string]struct{}) string {
+	maskedWord = strings.TrimSpace(maskedWord)
+	if len(reply) > 8*len(maskedWord)+64 {
 		return ""
 	}
-	if _, alreadyTried := attempted[guess]; alreadyTried {
-		return ""
+	guess := strings.ToLower(cleanText(reply))
+	bare := strings.TrimFunc(guess, func(character rune) bool {
+		return !unicode.IsLetter(character) && !unicode.IsNumber(character) && !unicode.IsMark(character)
+	})
+	for _, candidate := range []string{guess, bare} {
+		if candidate == "" || !matchesMask(maskedWord, candidate) {
+			continue
+		}
+		if _, alreadyTried := attempted[candidate]; !alreadyTried {
+			return candidate
+		}
 	}
-	return guess
+	return ""
 }
 
 func templateCandidates() []string {

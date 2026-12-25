@@ -2,7 +2,9 @@ package realtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -139,6 +141,7 @@ type SubmitGuessCommand struct {
 	Text          string
 	GameID        uuid.UUID
 	RoundNo       int
+	handled       chan struct{} // optional, closed once the guess was judged
 }
 type BotBehaviorPolicy struct {
 	GuessDelay         time.Duration
@@ -521,20 +524,8 @@ func (r *Room) runBotRuntime(ctx context.Context, runtime *BotRuntime, metadata 
 		return
 	case <-timer.C:
 	}
-	fmt.Println("Runbotruntime!")
 
-	provider := r.drawingProvider
-	if provider == nil {
-		provider = TemplateDrawingProvider{}
-	}
-	strokes, err := provider.Plan(ctx, DrawingInput{Word: word, Profile: runtime.Profile})
-	fmt.Println(err)
-	if err != nil {
-		strokes, err = TemplateDrawingProvider{}.Plan(ctx, DrawingInput{Word: word, Profile: runtime.Profile})
-		if err != nil {
-			return
-		}
-	}
+	strokes := r.planBotDrawing(ctx, DrawingInput{Word: word, Profile: runtime.Profile})
 	for _, stroke := range limitDrawingStrokes(strokes, policy.MaxDrawingStrokes) {
 		completion := botActionCompletion{
 			Metadata: metadata,
@@ -543,7 +534,6 @@ func (r *Room) runBotRuntime(ctx context.Context, runtime *BotRuntime, metadata 
 		}
 		select {
 		case r.botAction <- completion:
-			fmt.Println("Successful sent completiton to bot action for bot drawer!")
 		case <-ctx.Done():
 			return
 		case <-r.done:
@@ -565,6 +555,38 @@ func (r *Room) runBotRuntime(ctx context.Context, runtime *BotRuntime, metadata 
 	}
 }
 
+// planBotDrawing uses the built-in drawings if the provider has no usable plan.
+func (r *Room) planBotDrawing(ctx context.Context, input DrawingInput) []DrawStroke {
+	strokes, err := r.drawingProvider.Plan(ctx, input)
+	if err == nil && validBotDrawing(strokes) {
+		return strokes
+	}
+	r.logBotFallback(ctx, "drawing", err)
+	strokes, _ = TemplateDrawingProvider{}.Plan(ctx, input)
+	return strokes
+}
+
+// chooseBotGuess uses the built-in guesses if the provider has no usable one.
+func (r *Room) chooseBotGuess(ctx context.Context, input GuessInput, attempted map[string]struct{}) string {
+	reply, err := r.guessProvider.Guess(ctx, input)
+	if err == nil {
+		if guess := validProviderGuess(input.MaskedWord, reply, attempted); guess != "" {
+			return guess
+		}
+	}
+	r.logBotFallback(ctx, "guess", err)
+	guess, _ := DeterministicGuessProvider{}.Guess(ctx, input)
+	return validProviderGuess(input.MaskedWord, guess, attempted)
+}
+
+// logBotFallback must not log words or replies. The limiter reports its limits
+// itself, and a canceled call only means that the round is over.
+func (r *Room) logBotFallback(ctx context.Context, action string, err error) {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, errProviderLimit) {
+		slog.Warn("AI provider failed; bot uses the built-in fallback", "room_code", r.roomCode, "action", action, "error", err)
+	}
+}
+
 func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metadata BotActionMetadata) {
 	perception := BotPerception{RoundNo: metadata.RoundNo}
 	policy := behaviorPolicyFor(runtime.Profile)
@@ -583,14 +605,9 @@ func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metad
 			switch event.Type {
 
 			case botEventMaskedWord:
-				fmt.Println("maksed word sent to the runtime atleast")
 				perception.MaskedWord = event.MaskedWord
 				if attempts >= policy.MaxGuessAttempts || revealedLetterCount(perception.MaskedWord) < requiredRevealedLetters(perception.MaskedWord, policy.MinRevealedLetters) {
 					continue
-				}
-				provider := r.guessProvider
-				if provider == nil {
-					provider = DeterministicGuessProvider{}
 				}
 				input := GuessInput{
 					RoundNo:         perception.RoundNo,
@@ -598,22 +615,8 @@ func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metad
 					Strokes:         append([]DrawStroke(nil), perception.Strokes...),
 					PreviousGuesses: attemptedGuesses(attempted),
 				}
-				guess, err := provider.Guess(ctx, input)
-				if err != nil {
-					fmt.Println("Error found in provider.guess")
-					fmt.Println(err)
-					guess = validProviderGuess(perception.MaskedWord, guess, attempted)
-				}
+				guess := r.chooseBotGuess(ctx, input, attempted)
 				if guess == "" {
-					fmt.Println("Empty guess")
-					guess, err = DeterministicGuessProvider{}.Guess(ctx, input)
-					if err != nil {
-						continue
-					}
-				}
-				guess = validProviderGuess(perception.MaskedWord, guess, attempted)
-				if guess == "" {
-					fmt.Println("Guess not valid my man")
 					continue
 				}
 
@@ -630,16 +633,25 @@ func (r *Room) runGuesserRuntime(ctx context.Context, runtime *BotRuntime, metad
 
 				attempted[guess] = struct{}{}
 				attempts++
-				fmt.Println("Atleast runGueeserruntime called")
-				fmt.Println(guess)
-				_ = r.SubmitGuess(ctx, SubmitGuessCommand{
+				handled := make(chan struct{})
+				err := r.SubmitGuess(ctx, SubmitGuessCommand{
 					ParticipantID: runtime.BotID,
 					Text:          guess,
 					GameID:        metadata.GameID,
 					RoundNo:       metadata.RoundNo,
+					handled:       handled,
 				})
+				if err != nil {
+					return
+				}
+				select {
+				case <-handled:
+				case <-r.done:
+				}
+				if ctx.Err() != nil { // the guess was correct or the round is over
+					return
+				}
 			case botEventStroke:
-				// fmt.Println("bot event stroke sent to the runtime atleast")
 				if event.Stroke == nil {
 					continue
 				}
@@ -689,7 +701,7 @@ func (r *Room) handleBotActionCompletion(completion botActionCompletion) {
 		r.mu.Unlock()
 		return
 	}
-	if completion.Kind != botActionDraw || len(completion.Strokes) == 0 || len(completion.Strokes) > 64 {
+	if completion.Kind != botActionDraw || !validBotDrawing(completion.Strokes) {
 		r.mu.Unlock()
 		return
 	}
@@ -699,31 +711,11 @@ func (r *Room) handleBotActionCompletion(completion botActionCompletion) {
 	r.mu.Unlock()
 
 	for _, stroke := range completion.Strokes {
-		if !validBotStroke(stroke) {
-			return
-		}
-	}
-	for _, stroke := range completion.Strokes {
 		stroke.ActorID = completion.Metadata.BotID
 		stroke.From = drawerName
 		stroke.RoomCode = roomCode
-		fmt.Println("This was called in handleBotActionCompleteds!")
-		fmt.Println(stroke)
 		r.handleDrawStroke(stroke)
 	}
-}
-
-func validBotStroke(stroke DrawStroke) bool {
-	if stroke.FromX < 0 || stroke.FromX > 1 ||
-		stroke.FromY < 0 || stroke.FromY > 1 ||
-		stroke.ToX < 0 || stroke.ToX > 1 ||
-		stroke.ToY < 0 || stroke.ToY > 1 {
-		return false
-	}
-	if stroke.Color != "#000000" {
-		return false
-	}
-	return stroke.BrushSize > 0 && stroke.BrushSize <= 20
 }
 
 func (r *Room) stopBotRuntime(botID uuid.UUID) {

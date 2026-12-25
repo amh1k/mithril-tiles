@@ -331,6 +331,9 @@ func (r *Room) finishEarly() {
 }
 
 func (r *Room) handleGuess(command SubmitGuessCommand) {
+	if command.handled != nil {
+		defer close(command.handled)
+	}
 	guess := strings.TrimSpace(command.Text)
 	if guess == "" || len(guess) > 4*maxChatLength {
 		return
@@ -377,6 +380,9 @@ func (r *Room) awardGuessLocked(player *Player) {
 	points := r.settings.pointsAfter(time.Since(r.roundStartedAt))
 	r.addPointsLocked(key, points)
 	r.correctGuesses++
+	if runtime := r.botRuntimes[player.Principal.ID()]; runtime != nil && player.Type == botPlayer {
+		runtime.cancel() // no more guesses, and no more AI calls for them
+	}
 
 	player.send("Correct Guess! Congrats")
 	r.publishGuessResultLocked(player, points)

@@ -55,7 +55,8 @@ func (h wordHints) mask(hint int) string {
 	return string(masked)
 }
 
-// matchesMask reports whether guess fits a masked word, ignoring case.
+// matchesMask reports whether guess fits a masked word, ignoring case. Masks
+// show spaces, so a hidden letter cannot be one.
 func matchesMask(maskedWord, guess string) bool {
 	mask := []rune(strings.ToLower(maskedWord))
 	letters := []rune(strings.ToLower(guess))
@@ -63,7 +64,7 @@ func matchesMask(maskedWord, guess string) bool {
 		return false
 	}
 	for i := range mask {
-		if mask[i] != '_' && mask[i] != letters[i] {
+		if mask[i] == '_' && unicode.IsSpace(letters[i]) || mask[i] != '_' && mask[i] != letters[i] {
 			return false
 		}
 	}

@@ -3,6 +3,7 @@ package realtime
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 
 	"github.com/google/uuid"
 )
@@ -27,7 +28,7 @@ const maxBrushSize = 0.2
 
 var strokeColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
-// valid reports whether a stroke sent by a player can be shown to others.
+// valid reports whether a stroke of a player or bot can be shown to others.
 // Positions and sizes are relative to the canvas.
 func (s DrawStroke) valid() bool {
 	for _, position := range []float64{s.FromX, s.FromY, s.ToX, s.ToY} {
@@ -36,6 +37,16 @@ func (s DrawStroke) valid() bool {
 		}
 	}
 	return s.BrushSize > 0 && s.BrushSize <= maxBrushSize && strokeColor.MatchString(s.Color)
+}
+
+const maxBotStrokes = 64
+
+// validBotDrawing checks strokes that may come from an AI model.
+func validBotDrawing(strokes []DrawStroke) bool {
+	if len(strokes) == 0 || len(strokes) > maxBotStrokes {
+		return false
+	}
+	return !slices.ContainsFunc(strokes, func(stroke DrawStroke) bool { return !stroke.valid() })
 }
 
 // canvasStroke is a stroke without its author, who is the drawer of the round.
