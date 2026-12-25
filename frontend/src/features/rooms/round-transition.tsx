@@ -1,161 +1,254 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { buttonVariants } from "@/components/ui/button";
+import { ShieldBadge } from "@/components/ui/shield-badge";
+import { paintStrokes } from "@/features/drawing/drawing-canvas";
+import type { StrokeStore } from "@/features/drawing/stroke-store";
+import { animate, EASE_IN_OUT, riseIn } from "@/features/rooms/motion";
 import type { RoomSnapshot } from "@/features/rooms/room-state";
 
 const LONG_WAIT_MS = 15_000;
+const TITLE_MS = 2_000;
+/** Later than this, the start of a round is no news any more. */
+const FRESH_ROUND_MS = 4_000;
+const LEAVING_MS = 460;
 
-type RoundTransition = {
-  key: string;
-  title: string;
-  description: string;
-  tone: "start" | "break";
-};
+/** Which start of a round to announce. Null if none was seen happening. */
+export function useRoundStart(roomSnapshot: RoomSnapshot): string | null {
+  const key =
+    roomSnapshot.phase === "active_round"
+      ? `${roomSnapshot.gameId}:${roomSnapshot.roundStartedAt}`
+      : null;
+  const [seenKey, setSeenKey] = useState(key);
+  const [announcedKey, setAnnouncedKey] = useState<string | null>(null);
 
-/** The announcement to show when a round starts or ends, if any. */
-export function useRoundTransition(
-  roomSnapshot: RoomSnapshot,
-): RoundTransition | null {
-  const [roundTransition, setRoundTransition] =
-    useState<RoundTransition | null>(null);
-  const previousRoundTransitionKeyRef = useRef<string | null>(null);
+  if (key !== seenKey) {
+    setSeenKey(key);
+    const ageMs =
+      Date.parse(roomSnapshot.serverTime ?? "") -
+      Date.parse(roomSnapshot.roundStartedAt ?? "");
+    setAnnouncedKey(key !== null && !(ageMs > FRESH_ROUND_MS) ? key : null);
+  }
 
-  useEffect(() => {
-    const transitionKey = `${roomSnapshot.phase}:${roomSnapshot.gameId ?? "none"}:${roomSnapshot.roundStartedAt ?? roomSnapshot.roundLabel}`;
-
-    if (previousRoundTransitionKeyRef.current === null) {
-      previousRoundTransitionKeyRef.current = transitionKey;
-      return;
-    }
-
-    if (previousRoundTransitionKeyRef.current === transitionKey) {
-      return;
-    }
-
-    const updateTransition = window.setTimeout(() => {
-      previousRoundTransitionKeyRef.current = transitionKey;
-
-      if (roomSnapshot.phase === "active_round") {
-        setRoundTransition({
-          key: transitionKey,
-          title: roomSnapshot.roundLabel,
-          description:
-            roomSnapshot.drawerName === null
-              ? "A new round has begun."
-              : `${roomSnapshot.drawerName} takes the quill.`,
-          tone: "start",
-        });
-      } else if (roomSnapshot.phase === "round_cooldown") {
-        setRoundTransition({
-          key: transitionKey,
-          title: "Round complete",
-          description:
-            "Gather your guesses. The next parchment is being prepared.",
-          tone: "break",
-        });
-      } else {
-        setRoundTransition(null);
-      }
-    }, 0);
-
-    return () => window.clearTimeout(updateTransition);
-  }, [
-    roomSnapshot.drawerName,
-    roomSnapshot.gameId,
-    roomSnapshot.phase,
-    roomSnapshot.roundLabel,
-    roomSnapshot.roundStartedAt,
-  ]);
-
-  useEffect(() => {
-    if (roundTransition === null || roundTransition.tone !== "start") {
-      return;
-    }
-
-    const timeout = window.setTimeout(() => {
-      setRoundTransition((currentTransition) =>
-        currentTransition?.key === roundTransition.key ? null : currentTransition,
-      );
-    }, 2200);
-
-    return () => {
-      window.clearTimeout(timeout);
-    };
-  }, [roundTransition]);
-
-  return roundTransition;
+  return announcedKey === key ? key : null;
 }
 
-type RoundTransitionOverlayProps = {
-  transition: RoundTransition | null;
+type RoundTitleProps = {
+  drawerWord: string | null;
+  isCurrentPlayerDrawer: boolean;
+  roomSnapshot: RoomSnapshot;
 };
 
-export function RoundTransitionOverlay({ transition }: RoundTransitionOverlayProps) {
-  if (transition === null) {
+/** Says who draws, for a moment. Give it a new key for every round. */
+export function RoundTitle({
+  drawerWord,
+  isCurrentPlayerDrawer,
+  roomSnapshot,
+}: RoundTitleProps) {
+  const [isOver, setIsOver] = useState(false);
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setIsOver(true), TITLE_MS);
+    return () => window.clearTimeout(timeout);
+  }, []);
+
+  if (isOver) {
     return null;
   }
 
-  const isRoundStart = transition.tone === "start";
+  const drawerName = roomSnapshot.drawerName ?? "Another player";
+  return (
+    <div className="rm-title" role="status">
+      <div className="rm-title-in">
+        <ShieldBadge
+          name={drawerName}
+          seed={roomSnapshot.drawerId ?? undefined}
+          size={96}
+        />
+        <div>
+          <p className="display">
+            {isCurrentPlayerDrawer
+              ? "You draw this round"
+              : `${drawerName} draws`}
+          </p>
+          <p>
+            {!isCurrentPlayerDrawer
+              ? "Type your guess as soon as you see it."
+              : drawerWord === null
+                ? "Your word is on its way."
+                : `Your word is ${drawerWord}.`}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+type RoundBreakProps = {
+  currentPlayerId: string;
+  /** False if the break had begun before this player came. */
+  isLive: boolean;
+  roomSnapshot: RoomSnapshot;
+  strokeStore: StrokeStore;
+  /** Null if this player never learned the word. */
+  word: string | null;
+};
+
+/** The page between two rounds. It is thrown aside when the next one starts. */
+export function RoundBreak(props: RoundBreakProps) {
+  const { roomSnapshot, word } = props;
+  const isBreak = roomSnapshot.phase === "round_cooldown";
+  // The next round clears the scores, so the leaving page needs the old ones.
+  const [shown, setShown] = useState<RoundBreakProps | null>(null);
+  if (
+    isBreak &&
+    (shown?.roomSnapshot !== roomSnapshot || shown.word !== word)
+  ) {
+    setShown(props);
+  }
+
+  useEffect(() => {
+    if (isBreak) {
+      return;
+    }
+    const timeout = window.setTimeout(() => setShown(null), LEAVING_MS);
+    return () => window.clearTimeout(timeout);
+  }, [isBreak]);
+
+  const page = isBreak ? props : shown;
+  return page === null ? null : (
+    <BreakPage
+      key={page.roomSnapshot.roundNumber}
+      {...page}
+      isLeaving={!isBreak}
+    />
+  );
+}
+
+function BreakPage({
+  currentPlayerId,
+  isLeaving,
+  isLive,
+  roomSnapshot,
+  strokeStore,
+  word,
+}: RoundBreakProps & { isLeaving: boolean }) {
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  const [strokes] = useState(() => strokeStore.getClearedStrokes());
+  const { drawerId, drawerName, players, roundNumber, totalRounds } =
+    roomSnapshot;
+  const ranked = [...players].sort((left, right) => right.score - left.score);
+  const isLastRound = roundNumber !== null && roundNumber === totalRounds;
+
+  useLayoutEffect(() => {
+    const page = pageRef.current;
+    const picture = page?.querySelector("canvas") ?? null;
+    if (picture !== null) {
+      paintStrokes(picture, strokes);
+    }
+
+    const from = page?.getBoundingClientRect();
+    const to = picture?.getBoundingClientRect();
+    const animations =
+      isLive && from !== undefined && to !== undefined && to.width > 0
+        ? [
+            // The drawing itself shrinks from the full sheet into its frame.
+            animate(
+              picture,
+              [
+                {
+                  transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width})`,
+                  transformOrigin: "0 0",
+                },
+                { transform: "none", transformOrigin: "0 0" },
+              ],
+              { duration: 680, easing: EASE_IN_OUT },
+            ),
+            riseIn(page?.querySelector("h2"), 480),
+            ...Array.from(page?.querySelectorAll("li") ?? [], (row, index) =>
+              riseIn(row, 540 + index * 60),
+            ),
+          ]
+        : [riseIn(page)];
+
+    return () => animations.forEach((animation) => animation?.cancel());
+  }, [isLive, strokes]);
 
   return (
     <div
-      className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-[#2b1e12]/35 px-4 backdrop-blur-[2px] animate-in fade-in duration-300"
-      role="status"
-      aria-live="polite"
+      ref={pageRef}
+      className={isLeaving ? "rm-break is-leaving" : "rm-break"}
+      inert={isLeaving}
     >
-      <div
-        className={`panel-enter relative w-full max-w-lg overflow-hidden rounded-3xl border px-8 py-7 text-center shadow-2xl ${
-          isRoundStart
-            ? "border-[#bba88d]/70 bg-[#2b1e12]/95 text-[#f4ead7]"
-            : "border-[#946440]/75 bg-[#bba88d]/95 text-[#2b1e12]"
-        }`}
-      >
-        <div className="absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-current to-transparent opacity-50" />
-        <div className="absolute -left-12 top-1/2 h-24 w-24 -translate-y-1/2 rounded-full bg-current/10 blur-2xl" />
-        <div className="absolute -right-12 top-1/2 h-24 w-24 -translate-y-1/2 rounded-full bg-current/10 blur-2xl" />
-
-        <p className="relative text-xs font-bold uppercase tracking-[0.34em] opacity-80">
-          {isRoundStart ? "New parchment" : "Interlude"}
-        </p>
-        <h2 className="relative mt-2 font-serif text-3xl font-bold sm:text-4xl">
-          {transition.title}
+      <figure>
+        {strokes.length > 0 ? (
+          <canvas
+            aria-label="The drawing of this round"
+            height={480}
+            role="img"
+            width={640}
+          />
+        ) : (
+          <p className="rm-unseen">There is no drawing to show.</p>
+        )}
+        <figcaption>
+          {word !== null && <b className="display">{word}</b>}
+          <span>
+            Drawn by{" "}
+            {drawerId === currentPlayerId
+              ? "you"
+              : (drawerName ?? "a player who left")}
+          </span>
+        </figcaption>
+      </figure>
+      <div className="rm-tally" role="status">
+        <h2 className="display">
+          {roundNumber === null ? "The round" : `Round ${roundNumber}`} is over
         </h2>
-        <p className="relative mt-3 text-sm font-medium opacity-85">
-          {transition.description}
-        </p>
-        <div className="relative mt-6 h-px overflow-hidden bg-current/20">
-          <span className="absolute inset-y-0 left-0 w-1/2 bg-current/80 motion-safe:animate-[hero-scan_2.2s_ease-in-out_infinite]" />
-        </div>
-        {!isRoundStart && <LongWaitExit key={transition.key} />}
+        <ul>
+          {ranked.map((player) => (
+            <li key={player.id}>
+              <ShieldBadge
+                host={player.isHost}
+                name={player.displayName}
+                seed={player.id}
+                size={32}
+              />
+              <span>{player.displayName}</span>
+              <b>{player.score > 0 ? `+${player.score}` : "0"}</b>
+            </li>
+          ))}
+        </ul>
+        {!isLeaving && <NextStep isLastRound={isLastRound} />}
       </div>
     </div>
   );
 }
 
 /** Breaks last a few seconds. If one does not end, the player may leave. */
-function LongWaitExit() {
-  const [isVisible, setIsVisible] = useState(false);
+function NextStep({ isLastRound }: { isLastRound: boolean }) {
+  const [isLong, setIsLong] = useState(false);
 
   useEffect(() => {
-    const timeout = window.setTimeout(() => setIsVisible(true), LONG_WAIT_MS);
+    const timeout = window.setTimeout(() => setIsLong(true), LONG_WAIT_MS);
     return () => window.clearTimeout(timeout);
   }, []);
 
-  if (!isVisible) {
-    return null;
-  }
-
-  return (
-    <div className="status-enter pointer-events-auto relative mt-5 space-y-3">
-      <p className="text-sm font-medium">
-        The next round is taking longer than usual.
+  if (isLong) {
+    return (
+      <p>
+        This is taking longer than usual.{" "}
+        <Link href="/">Leave this room</Link>
       </p>
-      <Link className={buttonVariants({ variant: "outline" })} href="/play">
-        Leave this room
-      </Link>
-    </div>
+    );
+  }
+  return (
+    <p>
+      {isLastRound
+        ? "Counting the points of the game."
+        : "The next round starts in a moment."}
+    </p>
   );
 }
