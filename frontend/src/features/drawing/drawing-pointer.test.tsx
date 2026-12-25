@@ -143,6 +143,8 @@ describe("drawing with a pointer", () => {
       expect(strokes.at(-1)).toMatchObject({ to_x: 0.5, to_y: 0.5 });
       expect(context.stroke).toHaveBeenCalledTimes(strokes.length);
     },
+    // Thousands of simulated events: slow when all test files run at once.
+    20_000,
   );
 
   it("shows a waiting point even if the pointer then rests", () => {
