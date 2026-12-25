@@ -231,9 +231,10 @@ describe("RoomShell", () => {
 
   it("lets players choose a drawing color", async () => {
     const user = userEvent.setup();
-    renderRoomShell();
-
-    await lockDefaultWordPack(user);
+    renderRoomShell({
+      roomSnapshot: activeRoundSnapshot({ drawerId: principal.id }),
+    });
+    await screen.findByText("Your turn to draw");
 
     const black = screen.getByRole("radio", { name: "Black" });
     const red = screen.getByRole("radio", { name: "Red" });
@@ -248,9 +249,10 @@ describe("RoomShell", () => {
 
   it("lets players choose the eraser tool", async () => {
     const user = userEvent.setup();
-    renderRoomShell();
-
-    await lockDefaultWordPack(user);
+    renderRoomShell({
+      roomSnapshot: activeRoundSnapshot({ drawerId: principal.id }),
+    });
+    await screen.findByText("Your turn to draw");
 
     const black = screen.getByRole("radio", { name: "Black" });
     const eraser = screen.getByRole("radio", { name: "Eraser" });
@@ -263,9 +265,10 @@ describe("RoomShell", () => {
 
   it("lets players choose a brush size for drawing and erasing", async () => {
     const user = userEvent.setup();
-    renderRoomShell();
-
-    await lockDefaultWordPack(user);
+    renderRoomShell({
+      roomSnapshot: activeRoundSnapshot({ drawerId: principal.id }),
+    });
+    await screen.findByText("Your turn to draw");
 
     const mediumBrush = screen.getByRole("radio", { name: "Medium brush" });
     const broadBrush = screen.getByRole("radio", { name: "Broad brush" });
@@ -639,6 +642,26 @@ describe("RoomShell", () => {
     expect(
       screen.getByRole("group", { name: "Drawing tool" }),
     ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["between rounds", { round_state: "idle" }, "connected"],
+    ["after the game", { game_state: "abandoned" }, "connected"],
+    ["while disconnected", {}, "reconnecting"],
+  ] as const)("does not let the drawer draw %s", async (_name, state, status) => {
+    renderRoomShell({
+      roomSnapshot: {
+        ...activeRoundSnapshot({ drawerId: principal.id }),
+        ...state,
+      },
+      status,
+    });
+
+    expect(await screen.findByTestId("drawing-canvas")).toBeInTheDocument();
+    expect(drawingCanvasMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ disabled: true, onStroke: undefined }),
+      undefined,
+    );
   });
 
   it("keeps the game idle when an accepted start response is invalid", async () => {

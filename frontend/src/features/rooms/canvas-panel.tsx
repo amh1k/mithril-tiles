@@ -22,15 +22,18 @@ import {
 import type { RoomSnapshot } from "@/features/rooms/room-state";
 
 type CanvasPanelProps = {
+  /** True while this player's strokes reach the other players. */
+  canDraw: boolean;
   drawerWord: string | null;
   guesserWord: string | null;
   isCurrentPlayerDrawer: boolean;
-  onStroke?: (stroke: DrawStroke) => void;
+  onStroke: (stroke: DrawStroke) => void;
   roomSnapshot: RoomSnapshot;
   strokeStore: StrokeStore;
 };
 
 export function CanvasPanel({
+  canDraw,
   drawerWord,
   guesserWord,
   isCurrentPlayerDrawer,
@@ -41,11 +44,12 @@ export function CanvasPanel({
   const [drawingColor, setDrawingColor] = useState(DRAWING_COLORS[0].value);
   const [brushSize, setBrushSize] = useState(BRUSH_SIZES[1].value);
   const isErasing = drawingColor === ERASER_COLOR;
+  const isActiveRound = roomSnapshot.phase === "active_round";
 
   return (
     <Card
       className={`order-1 gap-0 overflow-hidden border-[#9b7449]/70 bg-[#24170f] py-0 text-[#f8ecd8] shadow-[0_18px_46px_rgba(24,14,8,0.4)] lg:order-2 lg:min-h-0 ${
-        roomSnapshot.phase === "active_round"
+        isActiveRound
           ? "border-primary/30 shadow-lg shadow-primary/5"
           : ""
       }`}
@@ -55,7 +59,7 @@ export function CanvasPanel({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <CardTitle className="text-[#fff7e7]">Canvas</CardTitle>
-              {roomSnapshot.phase === "active_round" && (
+              {isActiveRound && (
                 <span
                   className={`status-enter inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
                     isCurrentPlayerDrawer
@@ -75,11 +79,11 @@ export function CanvasPanel({
               )}
             </div>
             <CardDescription className="text-[#d8c7aa]">
-              {roomSnapshot.phase === "active_round"
+              {isActiveRound
                 ? isCurrentPlayerDrawer
                   ? "Draw clearly—the room is watching in real time."
-                  : "Watch the drawing and submit your guess in chat."
-                : "Test the canvas while everyone gets ready."}
+                  : "Watch the drawing and enter your guess next to it."
+                : "The canvas opens when a round starts."}
             </CardDescription>
             <div className="mt-3 flex min-w-0 flex-wrap gap-2">
               {guesserWord !== null && <MaskedWordDisplay word={guesserWord} />}
@@ -91,8 +95,7 @@ export function CanvasPanel({
             </div>
           </div>
 
-          {(roomSnapshot.phase !== "active_round" ||
-            isCurrentPlayerDrawer) && (
+          {isActiveRound && isCurrentPlayerDrawer && (
             <DrawingTools
               brushSize={brushSize}
               drawingColor={drawingColor}
@@ -106,11 +109,9 @@ export function CanvasPanel({
         <DrawingCanvas
           brushSize={brushSize}
           color={drawingColor}
-          disabled={
-            roomSnapshot.phase === "active_round" && !isCurrentPlayerDrawer
-          }
+          disabled={!canDraw}
           isErasing={isErasing}
-          onStroke={onStroke}
+          onStroke={canDraw ? onStroke : undefined}
           strokeStore={strokeStore}
         />
       </CardContent>

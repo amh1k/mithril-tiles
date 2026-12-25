@@ -123,7 +123,7 @@ function Room({ principal, roomCode }: RoomShellProps) {
     socket.guesserWord.round_number === socket.roomSnapshot?.game?.round_number
       ? socket.guesserWord.word
       : null;
-  const shouldSendDrawStrokes =
+  const canDraw =
     isCurrentPlayerDrawer &&
     roomSnapshot.phase === "active_round" &&
     socket.status === "connected";
@@ -199,10 +199,11 @@ function Room({ principal, roomCode }: RoomShellProps) {
         />
 
         <CanvasPanel
+          canDraw={canDraw}
           drawerWord={socket.drawerWord?.word ?? null}
           guesserWord={guesserWord}
           isCurrentPlayerDrawer={isCurrentPlayerDrawer}
-          onStroke={shouldSendDrawStrokes ? socket.sendDrawStroke : undefined}
+          onStroke={socket.sendDrawStroke}
           roomSnapshot={roomSnapshot}
           strokeStore={socket.strokeStore}
         />
