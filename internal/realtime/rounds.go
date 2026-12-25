@@ -64,6 +64,7 @@ func (r *Room) handleStartGame(command gameStartCommand) {
 			slog.Warn("game start failed", "room_code", r.roomCode, "error", err)
 			r.mu.Lock()
 			r.gameState = GameStateIdle
+			r.watchEmptyLocked()
 			r.broadcastSnapshotLocked()
 			r.mu.Unlock()
 			command.result <- GameStartResult{Err: err}

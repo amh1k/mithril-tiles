@@ -181,6 +181,9 @@ type Room struct {
 	gameLifecycle  GameLifecycle
 	settings       RoomSettings
 	deleteRoom     func(roomCode string)
+	creator        principalScoreKey
+	emptyTimer     *time.Timer               // closes a lobby without people
+	closedEmpty    atomic.Bool               // closed by emptyTimer, so the code can be used again
 	savedGameID    atomic.Pointer[uuid.UUID] // readable without mu, see abandonSavedGame
 	seatChanged    chan struct{}             // wakes waitForNextRound
 

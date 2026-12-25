@@ -23,6 +23,11 @@ func (r *Room) handleJoin(request joinRequest) {
 	key := newPrincipalScoreKey(player.Principal)
 
 	r.mu.Lock()
+	if r.ctx.Err() != nil {
+		r.mu.Unlock()
+		request.result <- ErrRoomClosed
+		return
+	}
 	var previous *Player
 	if key.ID != uuid.Nil {
 		previous = r.seatLocked(key)
@@ -61,6 +66,7 @@ func (r *Room) handleJoin(request joinRequest) {
 	if r.HostPlayer == nil && player.Type != botPlayer {
 		r.HostPlayer = player
 	}
+	r.watchEmptyLocked()
 	r.mu.Unlock()
 
 	if previous != nil {
@@ -137,6 +143,7 @@ func (r *Room) handleLeave(player *Player) {
 	if samePlayer(r.HostPlayer, player) {
 		r.HostPlayer = r.nextHostLocked()
 	}
+	r.watchEmptyLocked()
 	roundNumber := r.currentRoundNo
 	drawerLeft := r.RoundState == RoundStateStarted && samePlayer(r.currentDrawer, player)
 	everyoneLeft := r.gameState == GameStateStarted && !r.hasHumansLocked()
@@ -153,6 +160,38 @@ func (r *Room) handleLeave(player *Player) {
 	case drawerLeft:
 		r.handleBroadcast("The drawer left. The round ends early.")
 		r.goSafe("round end", func() { r.endRound(roundNumber) })
+	}
+}
+
+// isEmptyLocked reports whether this is a lobby where nobody but bots has a
+// seat. Once a game has started, the game decides when the room closes.
+func (r *Room) isEmptyLocked() bool {
+	return r.gameState == GameStateIdle && !r.hasHumansLocked()
+}
+
+// watchEmptyLocked must run after every change to isEmptyLocked.
+func (r *Room) watchEmptyLocked() {
+	switch {
+	case r.isEmptyLocked() && r.emptyTimer == nil:
+		r.emptyTimer = r.afterSafe(r.settings.EmptyRoomGrace, "empty room", r.closeIfEmpty)
+	case !r.isEmptyLocked() && r.emptyTimer != nil:
+		r.emptyTimer.Stop()
+		r.emptyTimer = nil
+	}
+}
+
+// closeIfEmpty closes under the lock that handleJoin takes, so a player either
+// gets a seat first or is told that the room is closed.
+func (r *Room) closeIfEmpty() {
+	r.mu.Lock()
+	empty := r.isEmptyLocked()
+	if empty {
+		r.closedEmpty.Store(true)
+		r.close()
+	}
+	r.mu.Unlock()
+	if empty && r.deleteRoom != nil {
+		r.deleteRoom(r.roomCode)
 	}
 }
 

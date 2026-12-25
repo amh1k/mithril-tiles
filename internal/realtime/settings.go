@@ -28,7 +28,9 @@ type RoomSettings struct {
 	StartTimeout time.Duration
 	// FinishedRoomLinger keeps a finished room open so players can read the result.
 	FinishedRoomLinger time.Duration
-	SaveRetry          RetryPolicy
+	// EmptyRoomGrace is how long a lobby without people stays open.
+	EmptyRoomGrace time.Duration
+	SaveRetry      RetryPolicy
 }
 
 func DefaultRoomSettings() RoomSettings {
@@ -40,8 +42,9 @@ func DefaultRoomSettings() RoomSettings {
 		PingInterval:       20 * time.Second,
 		PingTimeout:        10 * time.Second,
 		WriteTimeout:       10 * time.Second,
-		StartTimeout:       10 * time.Second,
+		StartTimeout:       7 * time.Second, // below the deadline of the start request
 		FinishedRoomLinger: 60 * time.Second,
+		EmptyRoomGrace:     60 * time.Second,
 		SaveRetry: RetryPolicy{
 			MaxAttempts:    4,
 			AttemptTimeout: 3 * time.Second,
@@ -65,6 +68,7 @@ func (s RoomSettings) withDefaults() RoomSettings {
 		{&s.WriteTimeout, defaults.WriteTimeout},
 		{&s.StartTimeout, defaults.StartTimeout},
 		{&s.FinishedRoomLinger, defaults.FinishedRoomLinger},
+		{&s.EmptyRoomGrace, defaults.EmptyRoomGrace},
 	} {
 		if *field.value <= 0 {
 			*field.value = field.fallback
