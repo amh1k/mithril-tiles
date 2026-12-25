@@ -7,7 +7,6 @@ import {
   Crown,
   Eraser,
   Eye,
-  LoaderCircle,
   MessageSquareText,
   Paintbrush,
   Palette,
@@ -65,14 +64,13 @@ import {
   RoundTransitionOverlay,
   useRoundTransition,
 } from "@/features/rooms/round-transition";
-import { startGameResponseSchema } from "@/features/rooms/start-game";
 import { useBotControls } from "@/features/rooms/use-bot-controls";
+import { useStartGame } from "@/features/rooms/use-start-game";
+import { useWordPacks } from "@/features/rooms/use-word-packs";
 import {
-  playableWordPacks,
-  wordPacksResponseSchema,
-  type WordPack,
-} from "@/features/rooms/word-pack";
-import { apiErrorMessage } from "@/lib/api/errors";
+  WordPackSelectionPanel,
+  WordPackStatus,
+} from "@/features/rooms/word-pack-selection-panel";
 import { useRoomStore } from "@/stores/room-store";
 
 type RoomShellProps = {
@@ -124,16 +122,6 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
   const [roomCodeCopied, setRoomCodeCopied] = useState(false);
   const [drawingColor, setDrawingColor] = useState(DRAWING_COLORS[0].value);
   const [brushSize, setBrushSize] = useState(BRUSH_SIZES[1].value);
-  const [wordPacks, setWordPacks] = useState<WordPack[]>([]);
-  const [wordPack, setWordPack] = useState<WordPack | null>(null);
-  const [selectedWordPackId, setSelectedWordPackId] = useState("");
-  const [wordPackStatus, setWordPackStatus] = useState<
-    "idle" | "preparing" | "ready" | "failed"
-  >("idle");
-  const [startGameError, setStartGameError] = useState<string | null>(null);
-  const [startGameStatus, setStartGameStatus] = useState<
-    "idle" | "starting" | "started"
-  >("idle");
   const [finalScores, setFinalScores] = useState<ResolvedGameFinalScore[]>([]);
   const [finalScoresStatus, setFinalScoresStatus] = useState<
     "idle" | "loading" | "ready" | "failed"
@@ -251,26 +239,6 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
   }, [socket.messages.length]);
 
   useEffect(() => {
-    const activeWordPackId = socket.roomSnapshot?.game?.word_pack_id;
-
-    if (activeWordPackId === undefined || wordPack !== null) {
-      return;
-    }
-
-    const activeWordPack =
-      wordPacks.find((pack) => pack.id === activeWordPackId) ?? null;
-
-    if (activeWordPack !== null) {
-      const updateWordPack = window.setTimeout(() => {
-        setSelectedWordPackId(activeWordPack.id);
-        setWordPack(activeWordPack);
-      }, 0);
-
-      return () => window.clearTimeout(updateWordPack);
-    }
-  }, [socket.roomSnapshot, wordPack, wordPacks]);
-
-  useEffect(() => {
     if (socket.gameEndedAt == null || roomSnapshot.gameId == null) {
       return;
     }
@@ -331,49 +299,19 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
     };
   }, [roomSnapshot.gameId, socket.gameEndedAt]);
 
-  useEffect(() => {
-    const abortController = new AbortController();
-
-    async function loadWordPacks() {
-      setWordPackStatus("preparing");
-
-      const response = await fetch("/api/word-packs", {
-        cache: "no-store",
-        method: "GET",
-        signal: abortController.signal,
-      }).catch(() => undefined);
-
-      if (abortController.signal.aborted) {
-        return;
-      }
-
-      if (response === undefined || !response.ok) {
-        setWordPackStatus("failed");
-        return;
-      }
-
-      const parsedResponse = wordPacksResponseSchema.safeParse(
-        await response.json().catch(() => undefined),
-      );
-
-      if (!parsedResponse.success) {
-        setWordPackStatus("failed");
-        return;
-      }
-
-      const activeWordPacks = playableWordPacks(parsedResponse.data.word_packs);
-
-      setWordPacks(activeWordPacks);
-      setSelectedWordPackId(activeWordPacks[0]?.id ?? "");
-      setWordPackStatus("ready");
-    }
-
-    void loadWordPacks();
-
-    return () => {
-      abortController.abort();
-    };
-  }, []);
+  const {
+    confirmWordPack,
+    selectWordPack,
+    selectedWordPackId,
+    status: wordPackStatus,
+    wordPack,
+    wordPacks,
+  } = useWordPacks(socket.roomSnapshot?.game?.word_pack_id);
+  const {
+    errorMessage: startGameError,
+    startGame,
+    status: startGameStatus,
+  } = useStartGame(roomCode, wordPack);
 
   function handleSendChatMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -410,13 +348,6 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
     setUnreadMessageCount(0);
   }
 
-  function handleConfirmWordPack() {
-    const selectedWordPack =
-      wordPacks.find((pack) => pack.id === selectedWordPackId) ?? null;
-
-    setWordPack(selectedWordPack);
-  }
-
   async function handleCopyRoomCode() {
     try {
       await navigator.clipboard.writeText(roomCode);
@@ -424,61 +355,6 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
     } catch {
       setRoomCodeCopied(false);
     }
-  }
-
-  async function handleStartGame() {
-    if (wordPack === null || startGameStatus === "starting") {
-      return;
-    }
-
-    setStartGameError(null);
-    setStartGameStatus("starting");
-
-    const response = await fetch(
-      `/api/rooms/${encodeURIComponent(roomCode)}/start`,
-      {
-        body: JSON.stringify({
-          word_pack_id: wordPack.id,
-        }),
-        cache: "no-store",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        method: "POST",
-      },
-    ).catch(() => undefined);
-
-    if (response === undefined) {
-      setStartGameError("The game service is temporarily unavailable.");
-      setStartGameStatus("idle");
-      return;
-    }
-
-    if (!response.ok) {
-      setStartGameError(
-        apiErrorMessage(
-          await response.json().catch(() => undefined),
-          "The game could not be started.",
-        ),
-      );
-      setStartGameStatus("idle");
-      return;
-    }
-
-    const parsedResponse = startGameResponseSchema.safeParse(
-      await response.json().catch(() => undefined),
-    );
-
-    if (!parsedResponse.success) {
-      setStartGameError(
-        "Game start was accepted, but the response could not be fully understood.",
-      );
-      setStartGameStatus("idle");
-      return;
-    }
-
-    // The room itself changes only through the realtime snapshot.
-    setStartGameStatus("started");
   }
 
   const canStartGame =
@@ -519,8 +395,8 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
           status={wordPackStatus}
           wordPacks={wordPacks}
           isHost={isCurrentPlayerHost}
-          onConfirm={handleConfirmWordPack}
-          onSelect={setSelectedWordPackId}
+          onConfirm={confirmWordPack}
+          onSelect={selectWordPack}
         />
       </main>
     );
@@ -641,7 +517,7 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
                 <Button
                   className="h-11 w-full gap-2 border border-[#f1d59a]/55 bg-[#c89b52] font-bold text-[#24160b] shadow-[0_8px_22px_rgba(0,0,0,0.24)] hover:bg-[#e0b66f]"
                   disabled={!canStartGame}
-                  onClick={handleStartGame}
+                  onClick={startGame}
                   size="lg"
                   type="button"
                 >
@@ -980,173 +856,6 @@ function StatusTile({ icon: Icon, label, value }: StatusTileProps) {
         {value}
       </p>
     </div>
-  );
-}
-
-type WordPackStatusProps = {
-  status: "idle" | "preparing" | "ready" | "failed";
-  wordPack: WordPack | null;
-};
-
-function WordPackStatus({ status, wordPack }: WordPackStatusProps) {
-  if (status === "ready" && wordPack !== null) {
-    return (
-      <div className="status-enter rounded-xl border border-[#9b7449]/60 bg-[#352318] p-3 text-[#f6e8d0] shadow-sm dark:bg-[#352318] dark:text-[#f6e8d0]">
-        <div className="flex items-start gap-3">
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-full border border-[#946440]/40 bg-[#2b1e12] text-[#e4d4bc]">
-            <Palette className="size-4" aria-hidden="true" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[0.62rem] font-bold uppercase tracking-[0.16em] text-[#d7bd89]">
-              Sealed word pack
-            </p>
-            <p className="mt-0.5 truncate text-sm font-bold text-[#fff1d6]">
-              {wordPack.name}
-            </p>
-            {wordPack.description && (
-              <p className="mt-1 line-clamp-2 text-xs text-[#cdbb9f]">
-                {wordPack.description}
-              </p>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (status === "failed") {
-    return (
-      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
-        Word packs could not be loaded. Registered users can retry by
-        re-entering the room.
-      </div>
-    );
-  }
-
-  return (
-    <div className="rounded-xl border border-dashed border-[#9b7449]/60 bg-[#352318] p-3 text-xs font-medium text-[#d8c7aa] dark:bg-[#352318] dark:text-[#d8c7aa]">
-      Seal a word pack before the host begins the game.
-    </div>
-  );
-}
-
-type WordPackSelectionPanelProps = {
-  isHost: boolean;
-  onConfirm: () => void;
-  onSelect: (wordPackId: string) => void;
-  selectedWordPackId: string;
-  status: "idle" | "preparing" | "ready" | "failed";
-  wordPacks: WordPack[];
-};
-
-function WordPackSelectionPanel({
-  isHost,
-  onConfirm,
-  onSelect,
-  selectedWordPackId,
-  status,
-  wordPacks,
-}: WordPackSelectionPanelProps) {
-  if (status === "preparing" || status === "idle") {
-    return (
-      <section className="panel-enter flex h-[calc(100vh-8rem)] min-h-[30rem] items-center justify-center rounded-[2rem] border border-[#946440]/60 bg-[#2b1e12] p-6 text-center text-[#f4ead7] shadow-[0_24px_70px_rgba(43,30,18,0.35)]">
-        <div>
-          <LoaderCircle className="parchment-spinner mx-auto size-8 text-[#bba88d]" aria-hidden="true" />
-          <p className="mt-5 text-xs font-bold uppercase tracking-[0.22em] text-[#a98d63]">
-            Consulting the archive
-          </p>
-          <h2 className="mt-2 font-heading text-3xl font-semibold tracking-tight">
-            Preparing the lobby
-          </h2>
-        </div>
-      </section>
-    );
-  }
-
-  if (status === "failed") {
-    return (
-      <section className="panel-enter flex h-[calc(100vh-8rem)] min-h-[30rem] items-center justify-center rounded-3xl border border-amber-500/30 bg-amber-500/10 p-6 text-center text-amber-700 shadow-sm dark:text-amber-300">
-        Word packs could not be loaded. Re-enter the room to retry.
-      </section>
-    );
-  }
-
-  if (wordPacks.length === 0) {
-    return (
-      <section className="panel-enter flex h-[calc(100vh-8rem)] min-h-[30rem] items-center justify-center rounded-3xl border border-amber-500/30 bg-amber-500/10 p-6 text-center text-amber-700 shadow-sm dark:text-amber-300">
-        No active word packs are available.
-      </section>
-    );
-  }
-
-  if (!isHost) {
-    return (
-      <section className="panel-enter flex h-[calc(100vh-8rem)] min-h-[30rem] items-center justify-center rounded-[2rem] border border-[#946440]/60 bg-[#2b1e12] p-6 text-center text-[#f4ead7] shadow-[0_24px_70px_rgba(43,30,18,0.35)]">
-        <div className="max-w-md">
-          <p className="text-xs font-bold uppercase tracking-[0.24em] text-[#a98d63]">
-            Awaiting the host
-          </p>
-          <h2 className="mt-3 font-heading text-3xl font-semibold tracking-tight">
-            The host is choosing a word pack
-          </h2>
-          <p className="mt-3 text-sm leading-6 text-[#cdbb9f]/75">
-            You will enter the room once the host locks the pack for this game.
-          </p>
-        </div>
-      </section>
-    );
-  }
-
-  return (
-    <section className="panel-enter flex h-[calc(100vh-8rem)] min-h-[30rem] items-center justify-center overflow-hidden rounded-[2rem] border border-[#946440]/60 bg-[#2b1e12] p-4 text-[#f4ead7] shadow-[0_24px_70px_rgba(43,30,18,0.35)] sm:p-6">
-      <div className="flex max-h-full w-full max-w-2xl flex-col">
-        <div className="text-center">
-          <p className="text-xs font-bold uppercase tracking-[0.24em] text-[#a98d63]">
-            The host’s first decree
-          </p>
-          <h2 className="mt-3 font-heading text-3xl font-semibold tracking-tight sm:text-4xl">
-            Pick the theme for this room
-          </h2>
-          <p className="mt-3 text-sm text-[#cdbb9f]/75">
-            Once sealed, this collection remains bound to the game.
-          </p>
-        </div>
-
-        <div className="mt-7 grid min-h-0 gap-3 overflow-y-auto rounded-2xl border border-[#bba88d]/15 bg-[#bba88d]/5 p-3 pr-2">
-          {wordPacks.map((pack, index) => (
-            <button
-              className="panel-enter rounded-xl border border-[#946440]/45 bg-[#d0bda1] p-4 text-left text-[#2b1e12] transition-[border-color,background-color,box-shadow] duration-200 hover:border-[#e4d4bc] hover:bg-[#ddccb2] hover:shadow-md aria-pressed:border-[#e4d4bc] aria-pressed:bg-[#bba88d] aria-pressed:shadow-[0_0_0_2px_rgba(228,212,188,0.28)]"
-              key={pack.id}
-              onClick={() => onSelect(pack.id)}
-              type="button"
-              aria-pressed={selectedWordPackId === pack.id}
-              style={{ animationDelay: `${80 + index * 55}ms` }}
-            >
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <p className="font-heading font-semibold">{pack.name}</p>
-                  <p className="mt-1 text-xs text-[#5d542b]">
-                    {pack.description || pack.slug}
-                  </p>
-                </div>
-                <span className="rounded-full border border-[#946440]/45 bg-[#f4ead7]/30 px-2 py-1 text-xs font-semibold text-[#5d542b]">
-                  {selectedWordPackId === pack.id ? "Chosen" : pack.slug}
-                </span>
-              </div>
-            </button>
-          ))}
-        </div>
-
-        <Button
-          className="mt-6 h-12 w-full border border-[#d0bda1]/35 bg-[#75683a] text-[#fff7e7] transition-transform hover:bg-[#827442] active:translate-y-px"
-          disabled={selectedWordPackId === ""}
-          onClick={onConfirm}
-          type="button"
-        >
-          Lock word pack
-        </Button>
-      </div>
-    </section>
   );
 }
 
