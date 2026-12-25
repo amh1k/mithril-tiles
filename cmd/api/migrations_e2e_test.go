@@ -110,6 +110,57 @@ func TestIdentityMigration(t *testing.T) {
 	}
 }
 
+func TestStarterPackMigration(t *testing.T) {
+	app, _ := NewTestApplicationE2E(t)
+	ctx := context.Background()
+	count := func(db *pgxpool.Pool, query string) int {
+		t.Helper()
+		var n int
+		if err := db.QueryRow(ctx, query).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	const packs = `SELECT count(*) FROM word_packs`
+
+	db, migrator, _ := newMigrationDatabase(t, app, "fresh")
+	if err := migrator.Up(); err != nil {
+		t.Fatal(err)
+	}
+	const goodWords = `
+		SELECT count(*) FROM words
+		INNER JOIN word_packs ON word_packs.id = words.word_pack_id AND is_active
+		WHERE text ~ '^[a-z]{4,}$'`
+	if got := count(db, goodWords); got != 40 {
+		t.Fatalf("expected 40 starter words, got %d", got)
+	}
+	if err := migrator.Migrate(9); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(db, packs); got != 0 {
+		t.Fatalf("%d packs left after the down migration", got)
+	}
+
+	existing, migrator, _ := newMigrationDatabase(t, app, "existing")
+	if err := migrator.Migrate(9); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := existing.Exec(ctx, `INSERT INTO word_packs (name, slug) VALUES ('Mine', 'starter-pack')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []uint{10, 9} {
+		if err := migrator.Migrate(version); err != nil {
+			t.Fatal(err)
+		}
+		if got := count(existing, packs); got != 1 {
+			t.Fatalf("version %d: expected only the existing pack, got %d packs", version, got)
+		}
+	}
+	if err := migrator.Migrate(10); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRunMigrationsClosesItsConnections(t *testing.T) {
 	app, _ := NewTestApplicationE2E(t)
 	db, migrator, dsn := newMigrationDatabase(t, app, "startup")
