@@ -74,8 +74,8 @@ func main() {
 	flag.StringVar(&cfg.env, "env", "development", "Environment (development|staging|production)")
 	flag.StringVar(&cfg.db.dsn,
 		"db-dsn",
-		os.Getenv("DATABASE_URL"),
-		"PostgreSQL DSN",
+		"",
+		"PostgreSQL DSN (default: the DATABASE_URL environment variable)",
 	)
 	flag.Float64Var(&cfg.limiter.rps, "limiter-rps", 2, "Rate limiter maximum requests per second")
 	flag.IntVar(&cfg.limiter.burst, "limiter-burst", 4, "Rate limiter maximum burst")
@@ -103,6 +103,10 @@ func main() {
 		"Trusted CORS origins (comma separated)",
 	)
 	flag.Parse()
+	// Not a flag default, because -help prints defaults.
+	if cfg.db.dsn == "" {
+		cfg.db.dsn = os.Getenv("DATABASE_URL")
+	}
 	cfg.realtime.bots, err = loadBotProviderConfig(os.Getenv)
 	if err != nil {
 		log.Fatal(err)
@@ -135,7 +139,10 @@ func main() {
 		logger.Error(err.Error())
 		os.Exit(1)
 	}
-	runMigrations(cfg.db.dsn)
+	if err := runMigrations(migrationsSource, cfg.db.dsn); err != nil {
+		logger.Error(err.Error())
+		os.Exit(1)
+	}
 
 	defer db.Close()
 	logger.Info("database connection pool established")
