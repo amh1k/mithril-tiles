@@ -41,6 +41,7 @@ type Player struct {
 
 	// Seat state, protected by Room.mu.
 	seatOrder      int
+	label          string // see name; set once, before the player is seated
 	disconnected   bool // seat is held for a reconnect
 	disconnectedAt time.Time
 	graceTimer     *time.Timer

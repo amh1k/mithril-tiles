@@ -365,7 +365,7 @@ func (r *Room) handleAddBot(addBotCommand AddBotCommand) {
 			addBotCommand.Result <- fmt.Errorf("bot profile is already in the room")
 			return
 		}
-		if existingPlayer.Principal.DisplayName() == addBotCommand.Profile.Name {
+		if nameKey(existingPlayer.name()) == nameKey(addBotCommand.Profile.Name) {
 			r.mu.Unlock()
 			addBotCommand.Result <- fmt.Errorf("display name is already in use")
 			return
@@ -706,7 +706,7 @@ func (r *Room) handleBotActionCompletion(completion botActionCompletion) {
 		return
 	}
 
-	drawerName := r.currentDrawer.Principal.DisplayName()
+	drawerName := r.currentDrawer.name()
 	roomCode := r.roomCode
 	r.mu.Unlock()
 

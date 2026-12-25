@@ -391,7 +391,7 @@ func (r *Room) publishGuessResultLocked(player *Player, pointsAwarded int) {
 		Type: "guess_result",
 	}
 	payload.Data.ParticipantID = player.Principal.ID().String()
-	payload.Data.DisplayName = player.Principal.DisplayName()
+	payload.Data.DisplayName = player.name()
 	payload.Data.Correct = true
 	payload.Data.PointsAwarded = pointsAwarded
 

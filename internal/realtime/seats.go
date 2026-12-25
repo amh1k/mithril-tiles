@@ -41,12 +41,18 @@ func (r *Room) handleJoin(request joinRequest) {
 	if previous != nil {
 		r.vacateLocked(previous)
 		player.seatOrder = previous.seatOrder
+		if player.name() == cleanText(previous.Principal.DisplayName()) {
+			player.label = previous.label
+		}
 		if samePlayer(r.HostPlayer, player) {
 			r.HostPlayer = player
 		}
 	} else {
 		r.nextSeatOrder++
 		player.seatOrder = r.nextSeatOrder
+	}
+	if player.label == "" {
+		r.assignLabelLocked(player)
 	}
 	r.players[player] = true
 	if samePlayer(r.currentDrawer, player) {
@@ -70,7 +76,7 @@ func (r *Room) handleJoin(request joinRequest) {
 	player.markActive()
 	r.sendHistory(player, 10)
 	if previous == nil {
-		r.handleBroadcast(fmt.Sprintf("*** %s joined the room ***\n", player.Principal.DisplayName()))
+		r.handleBroadcast(fmt.Sprintf("*** %s joined the room ***\n", player.name()))
 	}
 	r.mu.Lock()
 	r.broadcastSnapshotLocked()
@@ -143,7 +149,7 @@ func (r *Room) handleLeave(player *Player) {
 	if !player.quit.Load() { // otherwise the reader closes it with a reason
 		player.cancelConnection()
 	}
-	r.handleBroadcast(fmt.Sprintf("*** %s left the room ***\n", player.Principal.DisplayName()))
+	r.handleBroadcast(fmt.Sprintf("*** %s left the room ***\n", player.name()))
 	switch {
 	case everyoneLeft:
 		r.goSafe("game abandon", func() { r.abandonGame(abandonedNoPlayers, GameStateStarted) })
