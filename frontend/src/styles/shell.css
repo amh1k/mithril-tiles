@@ -139,6 +139,40 @@
   animation: banner-hoist 300ms var(--ease-in) forwards;
 }
 
+.banner__text {
+  text-align: center;
+  color: var(--mithril);
+}
+
+.banner__links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 22px;
+}
+
+.banner__links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.playing-as {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  line-height: 1.2;
+  color: var(--mithril);
+}
+
+.playing-as__name {
+  display: block;
+  color: var(--vellum);
+  font-size: 23px;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
 /* A room code must be readable letter by letter, never in the display face. */
 .invite-code {
   font-family: var(--body);
@@ -234,6 +268,22 @@
   border-radius: 3px;
   background: var(--lapis);
   box-shadow: var(--lift);
+}
+
+/* Quick pages never show this: it waits before it drops in. */
+.loading-tab {
+  position: fixed;
+  z-index: 40;
+  top: 0;
+  left: 50%;
+  margin-left: -75px;
+  width: 150px;
+  padding: 14px 0 11px;
+  border-bottom: 3px solid var(--gold);
+  background: var(--lapis);
+  font-weight: 700;
+  text-align: center;
+  animation: banner-drop 500ms 450ms var(--ease-out) backwards;
 }
 
 /* The route of the map doubles as the line of a list of steps. */
