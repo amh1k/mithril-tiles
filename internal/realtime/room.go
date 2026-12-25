@@ -154,6 +154,7 @@ type Room struct {
 
 	join           chan joinRequest
 	leave          chan *Player
+	graceExpired   chan *Player // held seat was not reclaimed in time
 	broadcast      chan string
 	listPlayers    chan *Player
 	startGame      chan gameStartCommand
@@ -204,7 +205,8 @@ type Room struct {
 	// strokes   []DrawStroke
 
 	// State2
-	players       map[*Player]bool
+	players       map[*Player]bool // see seats.go
+	nextSeatOrder int
 	mu            sync.Mutex
 	totalMessages int
 	startTime     time.Time
@@ -265,6 +267,7 @@ func buildRoom(
 		players:         make(map[*Player]bool),
 		join:            make(chan joinRequest),
 		leave:           make(chan *Player),
+		graceExpired:    make(chan *Player),
 		broadcast:       make(chan string),
 		listPlayers:     make(chan *Player),
 		startGame:       make(chan gameStartCommand),
@@ -313,6 +316,9 @@ func (r *Room) Run() {
 			r.handleJoin(request)
 
 		case player := <-r.leave:
+			r.handleDisconnect(player)
+
+		case player := <-r.graceExpired:
 			r.handleLeave(player)
 
 		case message := <-r.broadcast:
@@ -403,7 +409,6 @@ func (r *Room) handleAddBot(addBotCommand AddBotCommand) {
 		addBotCommand.Result <- err
 		return
 	}
-	r.handleSnapshotRequest()
 	addBotCommand.Result <- nil
 }
 func (r *Room) handleRemoveBot(removeBotCommand RemoveBotCommand) {

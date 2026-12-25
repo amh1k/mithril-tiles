@@ -536,5 +536,6 @@ func TestSnapshotUsesConfiguredRoundDuration(t *testing.T) {
 
 // removeForGood makes a player leave without a chance to reconnect.
 func removeForGood(room *Room, player *Player) {
+	player.quit.Store(true)
 	room.leave <- player
 }

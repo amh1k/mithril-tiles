@@ -3,7 +3,6 @@ package realtime
 import (
 	"encoding/json"
 	"fmt"
-	"math/rand"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,10 +23,7 @@ func (r *Room) handleBroadcast(message string) {
 	r.messages.Add(msg)
 	r.messageMu.Unlock()
 	r.mu.Lock()
-	players := make([]*Player, 0, len(r.players))
-	for player := range r.players {
-		players = append(players, player)
-	}
+	players := r.connectedPlayersLocked()
 	r.totalMessages++
 	r.mu.Unlock()
 	for _, player := range players {
@@ -44,77 +40,6 @@ func (r *Room) handleBroadcast(message string) {
 			fmt.Printf("Skipped %s (channel full)\n", player.Principal.DisplayName())
 		}
 	}
-}
-
-func (r *Room) handleJoin(request joinRequest) {
-	player := request.player
-	// if player.Conn == nil && player.Type == botPlayer {
-	// 	return
-	// }
-	r.mu.Lock()
-	if len(r.players) >= MaxPlayers {
-		r.mu.Unlock()
-		request.result <- fmt.Errorf("room capacity filled to the brim")
-		return
-	}
-	r.players[player] = true
-
-	if len(r.players) == 1 {
-		r.HostPlayer = player
-	}
-	r.mu.Unlock()
-	select {
-	case r.seatChanged <- struct{}{}:
-	default:
-	}
-	player.markActive()
-	if request.player.Type != botPlayer {
-		r.sendHistory(player, 10)
-	}
-	announcement := fmt.Sprintf("*** %s joined the room ***\n", player.Principal.DisplayName())
-	r.handleBroadcast(announcement)
-	request.result <- nil
-
-}
-
-func (r *Room) handleLeave(player *Player) {
-
-	r.mu.Lock()
-	if !r.players[player] {
-		r.mu.Unlock()
-		return
-	}
-
-	delete(r.players, player)
-	if len(r.players) == 0 {
-		r.HostPlayer = nil
-	} else if r.HostPlayer == player {
-		players := make([]*Player, 0, len(r.players))
-		for remainingPlayer := range r.players {
-			if remainingPlayer.Conn == nil && remainingPlayer.Type == botPlayer {
-				continue
-			}
-			players = append(players, remainingPlayer)
-		}
-		if len(players) == 0 {
-			r.HostPlayer = nil
-
-		} else {
-			r.HostPlayer = players[rand.Intn(len(players))]
-
-		}
-
-	}
-	playerCount := len(r.players)
-	r.mu.Unlock()
-
-	fmt.Printf("%s left (total: %d)\n", player.Principal.DisplayName(), playerCount)
-	if player.Type != botPlayer {
-		player.cancelConnection()
-	}
-	announcement := fmt.Sprintf("*** %s left the room ***\n", player.Principal.DisplayName())
-	r.handleBroadcast(announcement)
-	r.handleSnapshotRequest()
 }
 
 func (r *Room) sendHistory(player *Player, count int) {
@@ -141,9 +66,11 @@ func (r *Room) sendUserList(player *Player) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	list := "Users online:\n"
-	for p := range r.players {
+	for _, p := range r.seatsLocked() {
 		status := ""
-		if p.isInactive(1 * time.Minute) {
+		if p.disconnected {
+			status = " (reconnecting)"
+		} else if p.isInactive(1 * time.Minute) {
 			status = " (idle)"
 		}
 		list += fmt.Sprintf("  - %s%s\n", p.Principal.DisplayName(), status)
@@ -214,7 +141,7 @@ func (r *Room) broadcastSnapshotLocked() {
 	if r.HostPlayer != nil {
 		snapshot.HostID = r.HostPlayer.Principal.ID()
 	}
-	for player := range r.players {
+	for _, player := range r.seatsLocked() {
 		key := newPrincipalScoreKey(player.Principal)
 		snapshot.Players = append(snapshot.Players, RoomPlayer{
 			ID:          player.Principal.ID(),
@@ -223,7 +150,7 @@ func (r *Room) broadcastSnapshotLocked() {
 			AvatarURL:   playerAvatarURL(player.Principal),
 			Score:       r.scores[key],
 			TotalScore:  r.globalScores[key].Points,
-			IsConnected: true,
+			IsConnected: !player.disconnected,
 		})
 	}
 	if r.gameID != uuid.Nil {
@@ -270,46 +197,6 @@ func (player *Player) send(message string) bool {
 	}
 }
 
-func samePlayer(a, b *Player) bool {
-	return a != nil && b != nil &&
-		newPrincipalScoreKey(a.Principal) == newPrincipalScoreKey(b.Principal)
-}
-
-// seatLocked returns the player holding the seat of a principal, if any.
-func (r *Room) seatLocked(key principalScoreKey) *Player {
-	for player := range r.players {
-		if newPrincipalScoreKey(player.Principal) == key {
-			return player
-		}
-	}
-	return nil
-}
-
-func (r *Room) connectedPlayersLocked() []*Player {
-	players := make([]*Player, 0, len(r.players))
-	for player := range r.players {
-		players = append(players, player)
-	}
-	return players
-}
-
-func (r *Room) principalsLocked() []data.Principal {
-	principals := make([]data.Principal, 0, len(r.players))
-	for player := range r.players {
-		principals = append(principals, player.Principal)
-	}
-	return principals
-}
-
-func (r *Room) hasHumansLocked() bool {
-	for player := range r.players {
-		if player.Type != botPlayer {
-			return true
-		}
-	}
-	return false
-}
-
 func playerAvatarURL(principal data.Principal) *string {
 	switch {
 	case principal.IsUser() && principal.User.AvatarURL != "":
@@ -325,7 +212,7 @@ func playerAvatarURL(principal data.Principal) *string {
 func (r *Room) findPlayerByUsername(username string) (*Player, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for player := range r.players {
+	for _, player := range r.connectedPlayersLocked() {
 		if player.Principal.DisplayName() == username {
 			return player, nil
 		}
@@ -375,11 +262,7 @@ func (r *Room) broadcastStroke(stroke DrawStroke) {
 	}
 	r.mu.Lock()
 
-	players := make([]*Player, 0, len(r.players))
-	for p := range r.players {
-		players = append(players, p)
-
-	}
+	players := r.connectedPlayersLocked()
 	r.mu.Unlock()
 	for _, player := range players {
 		select {
