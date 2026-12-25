@@ -794,6 +794,23 @@ describe("useRoomSocket connection lifecycle", () => {
       ]);
     });
 
+    it("takes a full drawing in one step, with room to spare", async () => {
+      const { result } = await renderRoom();
+      emit("message", snapshotMessage(1));
+      const onChange = vi.fn();
+      result.current.strokeStore.subscribe(onChange);
+      // The server keeps up to 4000 strokes per round.
+      const drawing = Array.from({ length: 8_000 }, (_, index) => ({
+        ...stroke,
+        from_x: index / 8_000,
+      }));
+
+      emit("message", canvasMessage(1, drawing));
+
+      expect(result.current.strokeStore.getStrokes()).toEqual(drawing);
+      expect(onChange).toHaveBeenCalledExactlyOnceWith({ type: "replace" });
+    });
+
     it("survives a snapshot of the same round that arrives later", async () => {
       const { result } = await renderRoom();
 
