@@ -9,6 +9,7 @@ import {
   normalizeValidationError,
   type FrontendApiError,
 } from "@/lib/api/errors";
+import { readJsonBody } from "@/lib/api/json-body";
 import {
   hasJsonContentType,
   hasTrustedMutationOrigin,
@@ -38,8 +39,11 @@ export async function POST(request: Request): Promise<Response> {
       message: "Content-Type must be application/json.",
     });
   }
-  const requestBody = await request.json().catch(() => undefined);
-  const parsedRequest = guestRequestSchema.safeParse(requestBody);
+  const requestBody = await readJsonBody(request);
+  if (!requestBody.ok) {
+    return frontendApiErrorResponse(requestBody.error);
+  }
+  const parsedRequest = guestRequestSchema.safeParse(requestBody.value);
 
   if (!parsedRequest.success) {
     return frontendApiErrorResponse(
