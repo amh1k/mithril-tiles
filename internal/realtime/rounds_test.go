@@ -467,7 +467,8 @@ func TestFinalScoresContainOnlyRecordedParticipants(t *testing.T) {
 	received(latePlayer)
 	received(hostPlayer)
 	room.guess(t, lateJoiner, "castle") // recorded participants only
-	if got := received(latePlayer); got != "Wrong Guess" {
+	// The announcement of the round may arrive just before the answer.
+	if got := received(latePlayer); !strings.HasSuffix(got, "Wrong Guess") || strings.Contains(got, "guess_result") {
 		t.Fatalf("a correct guess of a spectator was answered with %q", got)
 	}
 	if strings.Contains(received(hostPlayer), "guess_result") ||
