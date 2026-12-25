@@ -306,6 +306,17 @@ func TestCanvasFitsAWholeRound(t *testing.T) {
 	if needed := int(DefaultRoomSettings().RoundDuration.Seconds()) * strokesPerSecond; maxCanvasStrokes < needed {
 		t.Fatalf("the canvas keeps %d strokes, a round can have %d", maxCanvasStrokes, needed)
 	}
+	stroke := DrawStroke{FromX: 1.0 / 3, FromY: 2.0 / 3, ToX: 1.0 / 7, ToY: 6.0 / 7, Color: "#111827", BrushSize: 0.012}
+	message, err := canvasStateMessage(1, slices.Repeat([]DrawStroke{stroke}, maxCanvasStrokes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(message) > 450<<10 {
+		t.Fatalf("a full canvas takes %d KB, too much for a slow connection", len(message)>>10)
+	}
+	if !strings.Contains(message, `"from_x":0.3333,"from_y":0.6667,"to_x":0.1429,"to_y":0.8571`) {
+		t.Fatalf("unexpected positions: %.200s", message)
+	}
 }
 
 func TestCanvasKeepsTheLatestStrokesOnly(t *testing.T) {

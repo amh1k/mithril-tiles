@@ -2,6 +2,7 @@ package realtime
 
 import (
 	"encoding/json"
+	"math"
 	"regexp"
 	"slices"
 
@@ -60,6 +61,13 @@ type canvasStroke struct {
 	BrushSize float64 `json:"brush_size"`
 }
 
+// shortPosition drops digits that nobody can see, less than a tenth of a pixel.
+// They would make up a third of a full drawing, which slow connections have to
+// receive within the write timeout.
+func shortPosition(position float64) float64 {
+	return math.Round(position*1e4) / 1e4
+}
+
 func drawStrokeMessage(stroke DrawStroke) (string, error) {
 	encoded, err := json.Marshal(struct {
 		Type string     `json:"type"`
@@ -80,10 +88,10 @@ func canvasStateMessage(roundNumber int, strokes []DrawStroke) (string, error) {
 	payload.Data.Strokes = make([]canvasStroke, len(strokes))
 	for i, stroke := range strokes {
 		payload.Data.Strokes[i] = canvasStroke{
-			FromX:     stroke.FromX,
-			FromY:     stroke.FromY,
-			ToX:       stroke.ToX,
-			ToY:       stroke.ToY,
+			FromX:     shortPosition(stroke.FromX),
+			FromY:     shortPosition(stroke.FromY),
+			ToX:       shortPosition(stroke.ToX),
+			ToY:       shortPosition(stroke.ToY),
 			Color:     stroke.Color,
 			BrushSize: stroke.BrushSize,
 		}
