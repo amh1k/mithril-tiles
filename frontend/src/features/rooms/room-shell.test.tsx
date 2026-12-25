@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -10,6 +10,7 @@ import {
 
 import type { Principal } from "@/features/auth/schemas";
 import type { RealtimeRoomSnapshot } from "@/features/realtime/protocol";
+import { createStrokeStore } from "@/features/drawing/stroke-store";
 import type {
   RoomSocketFailureReason,
   RoomSocketStatus,
@@ -27,8 +28,9 @@ vi.mock("@/features/realtime/use-room-socket", () => ({
 }));
 
 vi.mock("@/features/drawing/drawing-canvas", () => ({
-  CANVAS_PARCHMENT_COLOR: "#f3e7cf",
+  CANVAS_PARCHMENT_COLOR: "#f7edd2",
   DrawingCanvas: drawingCanvasMock,
+  paintStrokes: vi.fn(),
 }));
 
 vi.stubGlobal("fetch", fetchMock);
@@ -115,6 +117,7 @@ function renderRoomShell({
     sendChatMessage,
     sendDrawStroke,
     status,
+    strokeStore: createStrokeStore(),
   });
   drawingCanvasMock.mockImplementation(() => (
     <div data-testid="drawing-canvas" />
@@ -137,7 +140,6 @@ describe("RoomShell", () => {
   });
 
   it("renders room context and received chat messages", async () => {
-    const user = userEvent.setup();
     renderRoomShell({
       messages: [
         {
@@ -152,15 +154,16 @@ describe("RoomShell", () => {
       status: "connected",
     });
 
-    await lockDefaultWordPack(user);
+    await waitForWordPacks();
 
     expect(screen.getByText("ROOM01")).toBeInTheDocument();
     expect(screen.getByText("Game lobby")).toBeInTheDocument();
-    expect(screen.getAllByText("Connected")).not.toHaveLength(0);
     expect(
       screen.getByText("Welcome, Player One!"),
     ).toBeInTheDocument();
-    expect(screen.getByText("[Player Two]: hello")).toBeInTheDocument();
+    expect(
+      screen.getByText("Player Two:").closest("p"),
+    ).toHaveTextContent("Player Two: hello");
   });
 
   it("renders authoritative room state received through the socket", async () => {
@@ -217,17 +220,16 @@ describe("RoomShell", () => {
     });
     renderRoomShell();
 
-    await lockDefaultWordPack(user);
-    await user.click(screen.getByRole("button", { name: "Copy code" }));
+    await waitForWordPacks();
+    await user.click(screen.getByRole("button", { name: /Copy code/ }));
 
     expect(writeText).toHaveBeenCalledWith("ROOM01");
     expect(
-      screen.getByRole("button", { name: "Copied" }),
+      screen.getByRole("button", { name: /Copied/ }),
     ).toBeInTheDocument();
   });
 
   it("keeps chat messages inside a scrollable panel", async () => {
-    const user = userEvent.setup();
     renderRoomShell({
       messages: Array.from({ length: 40 }, (_, index) => ({
         id: index + 1,
@@ -236,7 +238,7 @@ describe("RoomShell", () => {
       status: "connected",
     });
 
-    await lockDefaultWordPack(user);
+    await waitForWordPacks();
 
     expect(screen.getByTestId("chat-message-list")).toHaveClass(
       "overflow-y-auto",
@@ -305,7 +307,7 @@ describe("RoomShell", () => {
     const sendChatMessage = vi.fn(() => true);
     renderRoomShell({ sendChatMessage, status: "connected" });
 
-    await lockDefaultWordPack(user);
+    await waitForWordPacks();
 
     const input = screen.getByLabelText("Chat message");
     await user.type(input, "hello room");
@@ -320,7 +322,7 @@ describe("RoomShell", () => {
     const sendChatMessage = vi.fn(() => false);
     renderRoomShell({ sendChatMessage, status: "connected" });
 
-    await lockDefaultWordPack(user);
+    await waitForWordPacks();
 
     const input = screen.getByLabelText("Chat message");
     await user.type(input, "still pending");
@@ -331,10 +333,9 @@ describe("RoomShell", () => {
   });
 
   it("disables chat while the socket is disconnected", async () => {
-    const user = userEvent.setup();
     renderRoomShell({ status: "connecting" });
 
-    await lockDefaultWordPack(user);
+    await waitForWordPacks();
 
     expect(screen.getByLabelText("Chat message")).toBeDisabled();
     expect(
@@ -343,20 +344,18 @@ describe("RoomShell", () => {
   });
 
   it("shows socket failure messages", async () => {
-    const user = userEvent.setup();
     renderRoomShell({
       errorMessage: "The realtime ticket request was rejected.",
       status: "failed",
     });
 
-    await lockDefaultWordPack(user);
+    await waitForWordPacks();
 
-    expect(screen.getAllByText("Failed")).not.toHaveLength(0);
     expect(
       screen.getByText("The realtime ticket request was rejected."),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("Realtime connection unavailable"),
+      screen.getByText("You are out of the room"),
     ).toBeInTheDocument();
   });
 
@@ -378,7 +377,6 @@ describe("RoomShell", () => {
   });
 
   it("offers a reconnect in the room only when it can help", async () => {
-    const user = userEvent.setup();
     renderRoomShell({
       canReconnect: false,
       errorMessage: "You left this room.",
@@ -386,7 +384,7 @@ describe("RoomShell", () => {
       status: "failed",
     });
 
-    await lockDefaultWordPack(user);
+    await waitForWordPacks();
 
     expect(screen.getByText("You left this room.")).toBeInTheDocument();
     expect(
@@ -395,16 +393,15 @@ describe("RoomShell", () => {
   });
 
   it("shows reconnect progress without enabling chat", async () => {
-    const user = userEvent.setup();
     renderRoomShell({
       errorMessage: "The realtime connection closed unexpectedly.",
       status: "reconnecting",
     });
 
-    await lockDefaultWordPack(user);
+    await waitForWordPacks();
 
     expect(
-      screen.getByText("Restoring realtime connection"),
+      screen.getByText("Connection lost"),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Chat message")).toBeDisabled();
   });
@@ -468,7 +465,7 @@ describe("RoomShell", () => {
 
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
     // The name in the room wins over the name saved with the scores.
-    expect(screen.getByText("Player One takes the crown.")).toBeInTheDocument();
+    expect(screen.getByText("You win")).toBeInTheDocument();
     expect(
       within(screen.getByRole("dialog")).getByText("You"),
     ).toBeInTheDocument();
@@ -477,11 +474,8 @@ describe("RoomShell", () => {
     expect(screen.getByText("Winner")).toBeInTheDocument();
 
     expect(
-      screen.getByRole("link", { name: "Leave completed room" }),
-    ).toHaveAttribute("href", "/play");
-    expect(
       screen.getByRole("link", { name: "Choose another room" }),
-    ).toHaveAttribute("href", "/play");
+    ).toHaveAttribute("href", "/");
   });
 
   it.each([
@@ -574,6 +568,7 @@ describe("RoomShell", () => {
   it("gives up the seat through the links of the end screen", async () => {
     const user = userEvent.setup();
     const leave = vi.fn();
+    window.history.replaceState(null, "", "/room/ROOM01");
     // jsdom cannot follow links.
     const stay = (event: Event) => event.preventDefault();
     window.addEventListener("click", stay);
@@ -590,6 +585,7 @@ describe("RoomShell", () => {
       await screen.findByRole("link", { name: "Choose another room" }),
     );
     window.removeEventListener("click", stay);
+    window.history.replaceState(null, "", "/");
 
     expect(leave).toHaveBeenCalledOnce();
   });
@@ -607,7 +603,7 @@ describe("RoomShell", () => {
 
     expect(await screen.findByText("Game in progress")).toBeInTheDocument();
     expect(
-      screen.queryByText("Pick the theme for this room"),
+      screen.queryByText("Word pack"),
     ).not.toBeInTheDocument();
   });
 
@@ -619,11 +615,8 @@ describe("RoomShell", () => {
       method: "GET",
       signal: expect.any(AbortSignal),
     });
-    expect(await screen.findByText("Pick the theme for this room")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Fantasy Pack/ })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    expect(await screen.findByText("Word pack")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Fantasy Pack/ })).toBeChecked();
   });
 
   it.each(["host", "guest"])("lets the %s load the word packs again", async (role) => {
@@ -648,8 +641,8 @@ describe("RoomShell", () => {
     expect(
       await screen.findByText(
         role === "host"
-          ? "Pick the theme for this room"
-          : "The host chooses the word pack for this game.",
+          ? "Word pack"
+          : "The host picks the word pack and starts the game.",
       ),
     ).toBeInTheDocument();
   });
@@ -661,7 +654,7 @@ describe("RoomShell", () => {
 
     expect(await screen.findByText("Game lobby")).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Lock word pack" }),
+      screen.queryByRole("button", { name: "Start game" }),
     ).not.toBeInTheDocument();
   });
 
@@ -674,7 +667,7 @@ describe("RoomShell", () => {
       },
     });
 
-    await lockDefaultWordPack(user);
+    await waitForWordPacks();
     await user.click(screen.getByRole("button", { name: "Start game" }));
 
     expect(fetchMock).toHaveBeenLastCalledWith("/api/rooms/ROOM01/start", {
@@ -701,7 +694,7 @@ describe("RoomShell", () => {
       },
     });
 
-    await lockDefaultWordPack(user);
+    await waitForWordPacks();
     await user.click(screen.getByRole("button", { name: "Start game" }));
     await screen.findByText("Game start request accepted.");
 
@@ -709,11 +702,10 @@ describe("RoomShell", () => {
   });
 
   it("starts afresh when the player moves to another room", async () => {
-    const user = userEvent.setup();
     const { rerender } = renderRoomShell({
       roomSnapshot: lobbySnapshot({ hostId: principal.id }),
     });
-    await lockDefaultWordPack(user);
+    await waitForWordPacks();
     expect(screen.getByText("Player Two")).toBeInTheDocument();
 
     useRoomSocketMock.mockReturnValue({
@@ -726,7 +718,7 @@ describe("RoomShell", () => {
 
     expect(screen.queryByText("Player Two")).not.toBeInTheDocument();
     expect(
-      await screen.findByText("Pick the theme for this room"),
+      await screen.findByText("Word pack"),
     ).toBeInTheDocument();
   });
 
@@ -739,9 +731,8 @@ describe("RoomShell", () => {
       },
     });
 
-    await screen.findByText("Pick the theme for this room");
-    await user.click(screen.getByRole("button", { name: /Animals Pack/ }));
-    await user.click(screen.getByRole("button", { name: "Lock word pack" }));
+    await screen.findByText("Word pack");
+    await user.click(screen.getByRole("radio", { name: /Animals Pack/ }));
     await user.click(screen.getByRole("button", { name: "Start game" }));
 
     expect(fetchMock).toHaveBeenLastCalledWith("/api/rooms/ROOM01/start", {
@@ -761,7 +752,7 @@ describe("RoomShell", () => {
       roomSnapshot: activeRoundSnapshot({ drawerId: playerTwoId }),
     });
 
-    expect(await screen.findByText("Watching Player Two")).toBeInTheDocument();
+    expect(await screen.findByText("Player Two is drawing")).toBeInTheDocument();
     expect(drawingCanvasMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         disabled: true,
@@ -781,7 +772,7 @@ describe("RoomShell", () => {
     renderRoomShell({ roomSnapshot: snapshot });
 
     expect(
-      await screen.findByText(`Watching ${principal.display_name}`),
+      await screen.findByText(`${principal.display_name} is drawing`),
     ).toBeInTheDocument();
     expect(drawingCanvasMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ disabled: true, onStroke: undefined }),
@@ -808,7 +799,9 @@ describe("RoomShell", () => {
       }),
       undefined,
     );
-    expect(screen.getByText("Your word: Gandalf")).toBeInTheDocument();
+    expect(screen.getByText("Your word:").parentElement).toHaveTextContent(
+      "Gandalf",
+    );
     expect(
       screen.getByRole("group", { name: "Drawing tool" }),
     ).toBeInTheDocument();
@@ -827,7 +820,7 @@ describe("RoomShell", () => {
     renderRoomShell({ roomSnapshot: lobbySnapshot({ hostId: playerTwoId }) });
 
     expect(
-      await screen.findByText("Test the canvas while everyone gets ready."),
+      await screen.findByText("Practice sheet"),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("group", { name: "Drawing tool" }),
@@ -853,12 +846,61 @@ describe("RoomShell", () => {
 
     expect(await screen.findByTestId("drawing-canvas")).toBeInTheDocument();
     expect(
-      screen.queryByText("Test the canvas while everyone gets ready."),
+      screen.queryByText("Practice sheet"),
     ).not.toBeInTheDocument();
     expect(drawingCanvasMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ disabled: true, onStroke: undefined }),
       undefined,
     );
+  });
+
+  describe("points", () => {
+    const result = (id: number) => ({
+      id,
+      result: {
+        display_name: "Player Two",
+        participant_id: playerTwoId,
+        points_awarded: 5,
+      },
+    });
+    const scored = () => {
+      const snapshot = activeRoundSnapshot({ drawerId: principal.id });
+      snapshot.players[1].score = 5;
+      return snapshot;
+    };
+
+    function playerTwo() {
+      return within(
+        screen.getByRole("complementary", { name: "Players" }),
+      )
+        .getByText("Player Two")
+        .closest("li");
+    }
+
+    it("shows points at once that were there when the room opened", async () => {
+      renderRoomShell({ guessResults: [result(1)], roomSnapshot: scored() });
+
+      expect(playerTwo()).toHaveTextContent("Found it");
+    });
+
+    it("lets new points land before they count", async () => {
+      const { rerender } = renderRoomShell({
+        roomSnapshot: activeRoundSnapshot({ drawerId: principal.id }),
+      });
+      expect(playerTwo()).not.toHaveTextContent("Found it");
+
+      useRoomSocketMock.mockReturnValue({
+        ...useRoomSocketMock.mock.results.at(-1)?.value,
+        guessResults: [result(1)],
+        roomSnapshot: scored(),
+      });
+      rerender(
+        <RoomShell principal={principal} roomCode={"ROOM01" as RoomCode} />,
+      );
+      expect(playerTwo()).not.toHaveTextContent("Found it");
+
+      await waitFor(() => expect(playerTwo()).toHaveTextContent("Found it"));
+    });
   });
 
   it("keeps the game idle when an accepted start response is invalid", async () => {
@@ -872,7 +914,7 @@ describe("RoomShell", () => {
       },
     });
 
-    await lockDefaultWordPack(user);
+    await waitForWordPacks();
     await user.click(screen.getByRole("button", { name: "Start game" }));
 
     expect(
@@ -896,7 +938,7 @@ describe("RoomShell", () => {
       },
     });
 
-    await lockDefaultWordPack(user);
+    await waitForWordPacks();
     await user.click(screen.getByRole("button", { name: "Start game" }));
 
     expect(
@@ -906,9 +948,8 @@ describe("RoomShell", () => {
   });
 });
 
-async function lockDefaultWordPack(user: ReturnType<typeof userEvent.setup>) {
-  await screen.findByText("Pick the theme for this room");
-  await user.click(screen.getByRole("button", { name: "Lock word pack" }));
+async function waitForWordPacks() {
+  await screen.findByText("Word pack");
 }
 
 /** Answers each request by its address, whatever order they arrive in. */
