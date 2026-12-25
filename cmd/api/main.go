@@ -195,6 +195,7 @@ func main() {
 		avatarUploader:  avatarUploader,
 	}
 	app.abandonStaleGames(ctx)
+	app.startMaintenance(ctx)
 	err = app.serve()
 	if err != nil {
 		logger.Error(err.Error())
