@@ -124,6 +124,17 @@
   margin: 0 clamp(24px, 7vw, 112px) 24px auto;
 }
 
+/* The tabs of the header hang over the top of this banner. */
+@media (min-width: 760px) {
+  .banner--wide .banner__in {
+    padding-top: 72px;
+  }
+
+  .banner--wide .banner__close {
+    top: 64px;
+  }
+}
+
 .banner--wide .banner__title {
   padding-right: 48px;
   text-align: left;
