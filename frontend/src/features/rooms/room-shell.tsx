@@ -5,10 +5,7 @@ import {
   Clock,
   Copy,
   Crown,
-  Eraser,
-  Eye,
   MessageSquareText,
-  Paintbrush,
   Palette,
   Play,
   Users,
@@ -25,12 +22,9 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import type { Principal } from "@/features/auth/schemas";
-import {
-  CANVAS_PARCHMENT_COLOR,
-  DrawingCanvas,
-} from "@/features/drawing/drawing-canvas";
 import { useRoomSocket } from "@/features/realtime/use-room-socket";
 import { BotLobbyControls } from "@/features/rooms/bot-lobby-controls";
+import { CanvasPanel } from "@/features/rooms/canvas-panel";
 import { ChatPanel } from "@/features/rooms/chat-panel";
 import {
   ConnectionNotice,
@@ -64,52 +58,11 @@ type RoomShellProps = {
   roomCode: RoomCode;
 };
 
-const DRAWING_COLORS = [
-  {
-    label: "Black",
-    value: "#111827",
-  },
-  {
-    label: "Red",
-    value: "#ef4444",
-  },
-  {
-    label: "Amber",
-    value: "#f59e0b",
-  },
-  {
-    label: "Emerald",
-    value: "#10b981",
-  },
-  {
-    label: "Sky",
-    value: "#0ea5e9",
-  },
-  {
-    label: "Violet",
-    value: "#8b5cf6",
-  },
-  {
-    label: "Pink",
-    value: "#ec4899",
-  },
-];
-const ERASER_COLOR = CANVAS_PARCHMENT_COLOR;
-const BRUSH_SIZES = [
-  { label: "Fine", value: 0.006 },
-  { label: "Medium", value: 0.012 },
-  { label: "Bold", value: 0.02 },
-  { label: "Broad", value: 0.032 },
-];
-
 export function RoomShell({ principal, roomCode }: RoomShellProps) {
   const socket = useRoomSocket({ roomCode });
   const [roomCodeCopied, setRoomCodeCopied] = useState(false);
-  const [drawingColor, setDrawingColor] = useState(DRAWING_COLORS[0].value);
-  const [brushSize, setBrushSize] = useState(BRUSH_SIZES[1].value);
   const [showConnectionSuccess, setShowConnectionSuccess] = useState(false);
   const hasConnectedRef = useRef(false);
-  const isErasing = drawingColor === ERASER_COLOR;
   const placeholderRoomSnapshot = useMemo(
     () => createPlaceholderRoomSnapshot(principal),
     [principal],
@@ -419,149 +372,15 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
           </CardContent>
         </Card>
 
-        <Card
-          className={`order-1 min-h-[30rem] gap-0 overflow-hidden border-[#9b7449]/70 bg-[#24170f] py-0 text-[#f8ecd8] shadow-[0_18px_46px_rgba(24,14,8,0.4)] lg:order-2 lg:min-h-0 ${
-            roomSnapshot.phase === "active_round"
-              ? "border-primary/30 shadow-lg shadow-primary/5"
-              : ""
-          }`}
-        >
-          <CardHeader className="border-b border-[#9b7449]/45 bg-[#1b100a] py-4">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <CardTitle className="text-[#fff7e7]">Canvas</CardTitle>
-                  {roomSnapshot.phase === "active_round" && (
-                    <span
-                      className={`status-enter inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
-                        isCurrentPlayerDrawer
-                          ? "bg-primary/10 text-primary"
-                          : "bg-sky-500/10 text-sky-700 dark:text-sky-300"
-                      }`}
-                    >
-                      {isCurrentPlayerDrawer ? (
-                        <Paintbrush className="size-3.5" aria-hidden="true" />
-                      ) : (
-                        <Eye className="size-3.5" aria-hidden="true" />
-                      )}
-                      {isCurrentPlayerDrawer
-                        ? "Your turn to draw"
-                        : `Watching ${roomSnapshot.drawerName ?? "the drawer"}`}
-                    </span>
-                  )}
-                </div>
-                <CardDescription className="text-[#d8c7aa]">
-                  {roomSnapshot.phase === "active_round"
-                    ? isCurrentPlayerDrawer
-                      ? "Draw clearly—the room is watching in real time."
-                      : "Watch the drawing and submit your guess in chat."
-                    : "Test the canvas while everyone gets ready."}
-                </CardDescription>
-                <div className="mt-3 flex min-w-0 flex-wrap gap-2">
-                  {guesserWord !== null && <MaskedWordDisplay word={guesserWord} />}
-                  {socket.drawerWord !== null && (
-                    <p className="inline-flex rounded-lg border border-primary/30 bg-primary/10 px-3 py-1.5 text-sm font-semibold text-primary">
-                      Your word: {socket.drawerWord.word}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {(roomSnapshot.phase !== "active_round" ||
-                isCurrentPlayerDrawer) && (
-                <div
-                  className="panel-enter flex flex-wrap items-center gap-3"
-                  aria-label="Drawing tool"
-                  role="group"
-                >
-                  <div
-                    className="flex flex-wrap gap-2"
-                    aria-label="Drawing color"
-                    role="radiogroup"
-                  >
-                    {DRAWING_COLORS.map((color) => (
-                      <button
-                        key={color.value}
-                        aria-checked={drawingColor === color.value}
-                        aria-label={color.label}
-                        className="relative flex size-11 touch-manipulation items-center justify-center rounded-full border border-[#d3b878]/65 ring-offset-[#1b100a] transition-[transform,box-shadow] duration-200 hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5c982] focus-visible:ring-offset-2 active:scale-95 aria-checked:ring-2 aria-checked:ring-[#e5c982] aria-checked:ring-offset-2"
-                        onClick={() => setDrawingColor(color.value)}
-                        role="radio"
-                        style={{
-                          backgroundColor: color.value,
-                        }}
-                        type="button"
-                      >
-                        {drawingColor === color.value && (
-                          <Check
-                            className="size-4 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </button>
-                    ))}
-                    <button
-                      aria-checked={isErasing}
-                      aria-label="Eraser"
-                      className="flex size-11 touch-manipulation items-center justify-center rounded-full border border-[#d3b878]/70 bg-[#8d6b45] text-[#fff1d6] ring-offset-[#1b100a] transition-[transform,background-color,box-shadow] duration-200 hover:scale-105 hover:bg-[#a27d51] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5c982] focus-visible:ring-offset-2 active:scale-95 aria-checked:bg-[#d3b878] aria-checked:text-[#24170f] aria-checked:ring-2 aria-checked:ring-[#e5c982] aria-checked:ring-offset-2"
-                      onClick={() => setDrawingColor(ERASER_COLOR)}
-                      role="radio"
-                      type="button"
-                    >
-                      {isErasing ? (
-                        <Check className="size-4" aria-hidden="true" />
-                      ) : (
-                        <Eraser className="size-4" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-
-                  <div
-                    className="flex items-center gap-1.5 border-l border-[#946440]/45 pl-3"
-                    aria-label="Brush size"
-                    role="radiogroup"
-                  >
-                    {BRUSH_SIZES.map((size) => (
-                      <button
-                        key={size.label}
-                        aria-checked={brushSize === size.value}
-                        aria-label={`${size.label} brush`}
-                        className="flex size-11 touch-manipulation items-center justify-center rounded-lg border border-[#9b7449]/70 bg-[#3a281b] text-[#ead9bd] transition-[transform,background-color,box-shadow] duration-200 hover:-translate-y-0.5 hover:bg-[#4a3322] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5c982] focus-visible:ring-offset-2 focus-visible:ring-offset-[#1b100a] active:translate-y-0 aria-checked:border-[#e5c982] aria-checked:bg-[#d3b878] aria-checked:text-[#24170f]"
-                        onClick={() => setBrushSize(size.value)}
-                        role="radio"
-                        title={`${size.label} brush`}
-                        type="button"
-                      >
-                        <span
-                          className="rounded-full bg-current"
-                          style={{
-                            height: `${Math.max(4, Math.round(size.value * 300))}px`,
-                            width: `${Math.max(4, Math.round(size.value * 300))}px`,
-                          }}
-                        />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </CardHeader>
-          <CardContent className="flex flex-1 py-4">
-            <DrawingCanvas
-              brushSize={brushSize}
-              color={drawingColor}
-              disabled={
-                roomSnapshot.phase === "active_round" && !isCurrentPlayerDrawer
-              }
-              isErasing={isErasing}
-              onStroke={
-                shouldSendDrawStrokes ? socket.sendDrawStroke : undefined
-              }
-              remoteStrokes={socket.drawStrokes}
-              resetKey={`${canvasResetKey}:${socket.canvasRevision}`}
-            />
-          </CardContent>
-        </Card>
+        <CanvasPanel
+          drawerWord={socket.drawerWord?.word ?? null}
+          guesserWord={guesserWord}
+          isCurrentPlayerDrawer={isCurrentPlayerDrawer}
+          onStroke={shouldSendDrawStrokes ? socket.sendDrawStroke : undefined}
+          remoteStrokes={socket.drawStrokes}
+          resetKey={`${canvasResetKey}:${socket.canvasRevision}`}
+          roomSnapshot={roomSnapshot}
+        />
 
         <ChatPanel
           guessResults={socket.guessResults}
@@ -575,40 +394,6 @@ export function RoomShell({ principal, roomCode }: RoomShellProps) {
 
       <FinalScoresOverlay finalScores={finalScores} status={finalScoresStatus} />
     </main>
-  );
-}
-
-function MaskedWordDisplay({ word }: { word: string }) {
-  const [previousWord, setPreviousWord] = useState(word);
-
-  useEffect(() => {
-    const updatePreviousWord = window.setTimeout(() => {
-      setPreviousWord(word);
-    }, 0);
-
-    return () => window.clearTimeout(updatePreviousWord);
-  }, [word]);
-
-  return (
-    <p
-      className="max-w-full overflow-x-auto whitespace-pre rounded-lg border border-[#946440]/60 bg-[#bba88d]/35 px-3 py-2 font-mono text-sm font-semibold tracking-[0.18em] text-[#2b1e12] sm:tracking-[0.24em]"
-      aria-label={`Masked word: ${word}`}
-    >
-      {Array.from(word).map((character, index) => {
-        const isRevealedLetter = character !== "_" && character !== " ";
-        const isNewlyRevealed =
-          isRevealedLetter && previousWord[index] !== character;
-
-        return (
-          <span
-            className={isNewlyRevealed ? "word-reveal inline-block" : "inline-block"}
-            key={`${index}:${character}`}
-          >
-            {character === "_" ? "—" : character.toUpperCase()}
-          </span>
-        );
-      })}
-    </p>
   );
 }
 
