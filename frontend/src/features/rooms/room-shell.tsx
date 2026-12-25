@@ -41,7 +41,7 @@ export function RoomShell(props: RoomShellProps) {
 }
 
 function Room({ principal, roomCode }: RoomShellProps) {
-  const socket = useRoomSocket({ roomCode });
+  const socket = useRoomSocket({ principalId: principal.id, roomCode });
   const [showConnectionSuccess, setShowConnectionSuccess] = useState(false);
   const hasConnectedRef = useRef(false);
   // Derived from the socket alone, so nothing of another room can be shown.
@@ -55,10 +55,6 @@ function Room({ principal, roomCode }: RoomShellProps) {
   const socketStatusLabel = formatSocketStatus(socket.status);
   const roundTimer = useRoundTimer(roomSnapshot);
   const roundTransition = useRoundTransition(roomSnapshot);
-  const canvasResetKey =
-    roomSnapshot.phase === "active_round"
-      ? `${roomSnapshot.gameId ?? "game"}:${roomSnapshot.roundStartedAt ?? roomSnapshot.roundLabel}`
-      : "lobby";
   const isCurrentPlayerHost = roomSnapshot.players.some(
     (player) => player.id === principal.id && player.isHost,
   );
@@ -207,9 +203,8 @@ function Room({ principal, roomCode }: RoomShellProps) {
           guesserWord={guesserWord}
           isCurrentPlayerDrawer={isCurrentPlayerDrawer}
           onStroke={shouldSendDrawStrokes ? socket.sendDrawStroke : undefined}
-          remoteStrokes={socket.drawStrokes}
-          resetKey={`${canvasResetKey}:${socket.canvasRevision}`}
           roomSnapshot={roomSnapshot}
+          strokeStore={socket.strokeStore}
         />
 
         <ChatPanel

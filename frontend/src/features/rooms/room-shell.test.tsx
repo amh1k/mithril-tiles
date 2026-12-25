@@ -38,7 +38,6 @@ const principal: Principal = {
 
 function renderRoomShell({
   canReconnect = false,
-  drawStrokes = [],
   drawerWord = null,
   errorMessage,
   finalScoresResponse,
@@ -55,17 +54,6 @@ function renderRoomShell({
   status = "connected",
 }: {
   canReconnect?: boolean;
-  drawStrokes?: Array<{
-    id: number;
-    stroke: {
-      brush_size: number;
-      color: string;
-      from_x: number;
-      from_y: number;
-      to_x: number;
-      to_y: number;
-    };
-  }>;
   drawerWord?: {
     word: string;
     round_number: number;
@@ -99,7 +87,6 @@ function renderRoomShell({
 
   useRoomSocketMock.mockReturnValue({
     canReconnect,
-    drawStrokes,
     drawerWord,
     errorMessage,
     gameEndedAt,

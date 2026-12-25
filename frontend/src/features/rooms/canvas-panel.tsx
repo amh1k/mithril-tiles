@@ -11,8 +11,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { DrawingCanvas } from "@/features/drawing/drawing-canvas";
+import type { StrokeStore } from "@/features/drawing/stroke-store";
 import type { DrawStroke } from "@/features/realtime/protocol";
-import type { RoomDrawStroke } from "@/features/realtime/use-room-socket";
 import {
   BRUSH_SIZES,
   DRAWING_COLORS,
@@ -26,9 +26,8 @@ type CanvasPanelProps = {
   guesserWord: string | null;
   isCurrentPlayerDrawer: boolean;
   onStroke?: (stroke: DrawStroke) => void;
-  remoteStrokes: RoomDrawStroke[];
-  resetKey: string;
   roomSnapshot: RoomSnapshot;
+  strokeStore: StrokeStore;
 };
 
 export function CanvasPanel({
@@ -36,9 +35,8 @@ export function CanvasPanel({
   guesserWord,
   isCurrentPlayerDrawer,
   onStroke,
-  remoteStrokes,
-  resetKey,
   roomSnapshot,
+  strokeStore,
 }: CanvasPanelProps) {
   const [drawingColor, setDrawingColor] = useState(DRAWING_COLORS[0].value);
   const [brushSize, setBrushSize] = useState(BRUSH_SIZES[1].value);
@@ -113,8 +111,7 @@ export function CanvasPanel({
           }
           isErasing={isErasing}
           onStroke={onStroke}
-          remoteStrokes={remoteStrokes}
-          resetKey={resetKey}
+          strokeStore={strokeStore}
         />
       </CardContent>
     </Card>

@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Profiler } from "react";
 import {
   afterEach,
   beforeEach,
@@ -10,6 +11,8 @@ import {
 } from "vitest";
 
 import { DrawingCanvas } from "@/features/drawing/drawing-canvas";
+import { createStrokeStore } from "@/features/drawing/stroke-store";
+import type { DrawStroke } from "@/features/realtime/protocol";
 
 const canvasContext = vi.hoisted(() => ({
   beginPath: vi.fn(),
@@ -140,57 +143,46 @@ describe("DrawingCanvas", () => {
     });
   });
 
-  it("renders remote strokes", () => {
+  const remoteStroke: DrawStroke = {
+    brush_size: 0.01,
+    color: "#0ea5e9",
+    from_x: 0.1,
+    from_y: 0.2,
+    to_x: 0.3,
+    to_y: 0.4,
+  };
+
+  it("renders remote strokes without rendering React again", () => {
+    const strokeStore = createStrokeStore();
+    const onRender = vi.fn();
     render(
-      <DrawingCanvas
-        remoteStrokes={[
-          {
-            id: 1,
-            stroke: {
-              brush_size: 0.01,
-              color: "#0ea5e9",
-              from_x: 0.1,
-              from_y: 0.2,
-              to_x: 0.3,
-              to_y: 0.4,
-            },
-          },
-        ]}
-      />,
+      <Profiler id="canvas" onRender={onRender}>
+        <DrawingCanvas strokeStore={strokeStore} />
+      </Profiler>,
     );
+    onRender.mockClear();
+
+    strokeStore.append(remoteStroke);
 
     expect(canvasContext.strokeStyle).toBe("#0ea5e9");
     expect(canvasContext.moveTo).toHaveBeenCalledWith(40, 40);
     expect(canvasContext.lineTo).toHaveBeenCalledWith(120, 80);
-    expect(canvasContext.stroke).toHaveBeenCalled();
+    expect(canvasContext.stroke).toHaveBeenCalledOnce();
+    expect(onRender).not.toHaveBeenCalled();
   });
 
-  it("clears and redraws the current remote strokes after a reset", () => {
-    const remoteStrokes = [
-      {
-        id: 1,
-        stroke: {
-          brush_size: 0.01,
-          color: "#111827",
-          from_x: 0,
-          from_y: 0,
-          to_x: 1,
-          to_y: 1,
-        },
-      },
-    ];
-    const { rerender } = render(
-      <DrawingCanvas remoteStrokes={remoteStrokes} resetKey="round-1:0" />,
-    );
+  it("clears and redraws when the drawing is replaced", () => {
+    const strokeStore = createStrokeStore();
+    strokeStore.append(remoteStroke);
+    render(<DrawingCanvas strokeStore={strokeStore} />);
+    expect(canvasContext.stroke).toHaveBeenCalledOnce();
     canvasContext.clearRect.mockClear();
     canvasContext.stroke.mockClear();
 
-    rerender(
-      <DrawingCanvas remoteStrokes={remoteStrokes} resetKey="round-1:1" />,
-    );
+    strokeStore.replace([remoteStroke, remoteStroke]);
 
     expect(canvasContext.clearRect).toHaveBeenCalledOnce();
-    expect(canvasContext.stroke).toHaveBeenCalledOnce();
+    expect(canvasContext.stroke).toHaveBeenCalledTimes(2);
   });
 
   it("draws with the selected color", async () => {
