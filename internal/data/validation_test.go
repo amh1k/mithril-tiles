@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"mithrilTiles.abdulmoiz.net/internal/validator"
 )
 
@@ -52,5 +53,44 @@ func TestIdentityValidation(t *testing.T) {
 				t.Errorf("%s %q: expected an error", test.name, value)
 			}
 		}
+	}
+}
+
+func TestContentValidationRejectsControlCharacters(t *testing.T) {
+	avatarURL := "https://example.com/\x00"
+	checks := map[string]func(*validator.Validator){
+		"pack name": func(v *validator.Validator) {
+			ValidateWordPack(v, &WordPack{Name: "a\x00", Slug: "a"})
+		},
+		"pack description": func(v *validator.Validator) {
+			ValidateWordPack(v, &WordPack{Name: "a", Slug: "a", Description: "a\x00"})
+		},
+		"word": func(v *validator.Validator) {
+			ValidateWord(v, &Word{WordPackID: uuid.New(), Text: "a\nb", Difficulty: "easy"})
+		},
+		"bot name": func(v *validator.Validator) {
+			ValidateBotProfile(v, &BotProfile{Name: "a\x00", Difficulty: "easy", BehaviorStyle: "a"})
+		},
+		"reserved bot name": func(v *validator.Validator) {
+			ValidateBotProfile(v, &BotProfile{Name: "System", Difficulty: "easy", BehaviorStyle: "a"})
+		},
+		"bot style": func(v *validator.Validator) {
+			ValidateBotProfile(v, &BotProfile{Name: "a", Difficulty: "easy", BehaviorStyle: "a\x00"})
+		},
+		"bot avatar": func(v *validator.Validator) {
+			ValidateBotProfile(v, &BotProfile{Name: "a", Difficulty: "easy", BehaviorStyle: "a", AvatarURL: &avatarURL})
+		},
+	}
+	for name, check := range checks {
+		v := validator.New()
+		if check(v); len(v.Errors) != 1 {
+			t.Errorf("%s: expected one error, got %v", name, v.Errors)
+		}
+	}
+
+	v := validator.New()
+	ValidateWordPack(v, &WordPack{Name: "a", Slug: "a", Description: "line one\r\nline two"})
+	if !v.Valid() {
+		t.Errorf("multi-line description: unexpected errors %v", v.Errors)
 	}
 }

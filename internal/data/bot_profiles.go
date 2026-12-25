@@ -182,6 +182,8 @@ func (m *BotProfileModel) List() ([]*BotProfile, error) {
 func ValidateBotProfile(v *validator.Validator, botProfile *BotProfile) {
 	v.Check(strings.TrimSpace(botProfile.Name) != "", "name", "must be provided")
 	v.Check(len(botProfile.Name) <= 100, "name", "must not be more than 100 bytes long")
+	v.Check(validator.SingleLine(botProfile.Name), "name", "must not contain control characters")
+	v.Check(!isReservedDisplayName(botProfile.Name), "name", "is reserved")
 	v.Check(
 		validator.PermittedValue(botProfile.Difficulty, "easy", "normal", "hard", "custom"),
 		"difficulty",
@@ -189,9 +191,11 @@ func ValidateBotProfile(v *validator.Validator, botProfile *BotProfile) {
 	)
 	v.Check(strings.TrimSpace(botProfile.BehaviorStyle) != "", "behavior_style", "must be provided")
 	v.Check(len(botProfile.BehaviorStyle) <= 100, "behavior_style", "must not be more than 100 bytes long")
+	v.Check(validator.SingleLine(botProfile.BehaviorStyle), "behavior_style", "must not contain control characters")
 	if botProfile.AvatarURL != nil {
 		v.Check(strings.TrimSpace(*botProfile.AvatarURL) != "", "avatar_url", "must not be blank")
 		v.Check(len(*botProfile.AvatarURL) <= 2048, "avatar_url", "must not be more than 2048 bytes long")
+		v.Check(validator.SingleLine(*botProfile.AvatarURL), "avatar_url", "must not contain control characters")
 	}
 }
 
