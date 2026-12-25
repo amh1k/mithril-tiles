@@ -8,6 +8,7 @@ import {
   normalizeValidationError,
   type FrontendApiError,
 } from "@/lib/api/errors";
+import { readJsonBody } from "@/lib/api/json-body";
 import {
   hasJsonContentType,
   hasTrustedMutationOrigin,
@@ -57,12 +58,6 @@ async function mutateRoomBots(
   if (!parsedRoomCode.success) {
     return frontendApiErrorResponse(normalizeValidationError(parsedRoomCode.error));
   }
-  const parsedBody = botMutationSchema.safeParse(
-    await request.json().catch(() => undefined),
-  );
-  if (!parsedBody.success) {
-    return frontendApiErrorResponse(normalizeValidationError(parsedBody.error));
-  }
 
   const token = await getSessionToken();
   if (!token) {
@@ -71,6 +66,15 @@ async function mutateRoomBots(
       code: "unauthorized",
       message: "Authentication is required.",
     });
+  }
+
+  const requestBody = await readJsonBody(request);
+  if (!requestBody.ok) {
+    return frontendApiErrorResponse(requestBody.error);
+  }
+  const parsedBody = botMutationSchema.safeParse(requestBody.value);
+  if (!parsedBody.success) {
+    return frontendApiErrorResponse(normalizeValidationError(parsedBody.error));
   }
 
   let backendResponse: Response;

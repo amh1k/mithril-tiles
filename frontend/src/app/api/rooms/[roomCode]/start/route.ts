@@ -11,6 +11,7 @@ import {
   normalizeValidationError,
   type FrontendApiError,
 } from "@/lib/api/errors";
+import { readJsonBody } from "@/lib/api/json-body";
 import {
   hasJsonContentType,
   hasTrustedMutationOrigin,
@@ -57,14 +58,6 @@ export async function POST(
     );
   }
 
-  const requestBody = await request.json().catch(() => undefined);
-  const parsedRequest = startGameRequestSchema.safeParse(requestBody);
-  if (!parsedRequest.success) {
-    return frontendApiErrorResponse(
-      normalizeValidationError(parsedRequest.error),
-    );
-  }
-
   const token = await getSessionToken();
   if (!token) {
     return frontendApiErrorResponse({
@@ -72,6 +65,17 @@ export async function POST(
       code: "unauthorized",
       message: "Authentication is required.",
     });
+  }
+
+  const requestBody = await readJsonBody(request);
+  if (!requestBody.ok) {
+    return frontendApiErrorResponse(requestBody.error);
+  }
+  const parsedRequest = startGameRequestSchema.safeParse(requestBody.value);
+  if (!parsedRequest.success) {
+    return frontendApiErrorResponse(
+      normalizeValidationError(parsedRequest.error),
+    );
   }
 
   let backendResponse: Response;
