@@ -40,4 +40,8 @@ func (r *Room) recoverPanic(task string) {
 	if r.deleteRoom != nil {
 		r.deleteRoom(r.roomCode)
 	}
+	go func() {
+		defer func() { _ = recover() }()
+		r.abandonSavedGame()
+	}()
 }

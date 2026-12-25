@@ -37,14 +37,6 @@ type gameStartCommand struct {
 	result  chan GameStartResult
 }
 
-type gameStartCompletion struct {
-	command     gameStartCommand
-	persistence *GamePersistenceResult
-	drawer      *Player
-	players     []*Player
-	err         error
-}
-
 func (r *Room) StartGame(
 	ctx context.Context,
 	request GameStartRequest,

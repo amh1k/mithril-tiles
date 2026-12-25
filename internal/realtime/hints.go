@@ -108,8 +108,24 @@ func (r *Room) sendGuesserWord(word string, roundNumber int, ctx context.Context
 		if err != nil {
 			continue
 		}
-		r.broadcastRealtimeEvent(message)
+		r.publishHint(message, roundNumber)
 		r.publishMaskedWordToGuessers(masked, roundNumber)
+	}
+}
+
+// publishHint sends a hint to everyone but the drawer and keeps it for players
+// who join later in the round.
+func (r *Room) publishHint(message string, roundNumber int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.RoundState != RoundStateStarted || r.currentRoundNo != roundNumber {
+		return
+	}
+	r.lastHint = message
+	for _, player := range r.connectedPlayersLocked() {
+		if !samePlayer(player, r.currentDrawer) {
+			player.send(message)
+		}
 	}
 }
 

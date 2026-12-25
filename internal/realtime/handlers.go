@@ -46,25 +46,6 @@ func (r *Room) handleBroadcast(message string) {
 	}
 }
 
-func (r *Room) broadcastRealtimeEvent(message string) {
-	r.mu.Lock()
-	players := make([]*Player, 0, len(r.players))
-	for player := range r.players {
-		players = append(players, player)
-	}
-	r.mu.Unlock()
-
-	for _, player := range players {
-		if player.Type == botPlayer {
-			continue
-		}
-		select {
-		case player.Outgoing <- message:
-		default:
-		}
-	}
-}
-
 func (r *Room) handleJoin(request joinRequest) {
 	player := request.player
 	// if player.Conn == nil && player.Type == botPlayer {
