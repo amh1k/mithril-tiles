@@ -110,6 +110,7 @@ func (m *GameFinalScoreModel) GetAllForGameWithTx(
 	return collectGameFinalScores(rows)
 }
 
+// Players can share a rank, so the participant decides the order within one.
 const selectGameFinalScoresQuery = `
 	SELECT
 		id,
@@ -121,7 +122,7 @@ const selectGameFinalScoresQuery = `
 		created_at
 	FROM game_final_scores
 	WHERE game_id = $1
-	ORDER BY final_rank`
+	ORDER BY final_rank, participant_id`
 
 func collectGameFinalScores(rows pgx.Rows) ([]*GameFinalScore, error) {
 	defer rows.Close()

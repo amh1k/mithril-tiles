@@ -161,6 +161,62 @@ func TestGameLifecyclePersistence(t *testing.T) {
 		}
 	})
 
+	t.Run("equal points share a rank", func(t *testing.T) {
+		guest, err := fixture.app.models.GuestSessions.Insert(&data.GuestSession{DisplayName: "Fourth"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		players := []data.Principal{fixture.host, fixture.other, fixture.late, *data.NewGuestPrincipal(guest)}
+		stranger, err := fixture.app.models.GuestSessions.Insert(&data.GuestSession{DisplayName: "Stranger"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for roomCode, test := range map[string]struct{ points, ranks, winners []int }{
+			"TIETOP01": {[]int{7, 3, 7, 1}, []int{1, 1, 3, 4}, []int{1, 1, 0, 0}},
+			"TIELOW01": {[]int{4, 9, 4, 1}, []int{1, 2, 2, 4}, []int{1, 0, 0, 0}},
+			"TIEZERO1": {[]int{0, 0, 0, 0}, []int{1, 1, 1, 1}, []int{0, 0, 0, 0}},
+		} {
+			game, err := fixture.service.StartGame(ctx, realtime.GamePersistenceRequest{
+				RoomCode: roomCode, WordPackID: fixture.pack.ID, Host: players[0],
+				Participants: players, Drawer: players[0], DurationSeconds: 30,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The skipped score of a stranger must not take a rank.
+			request := realtime.GameEndRequest{GameID: game.Game.ID, RoomCode: roomCode, Scores: []realtime.PlayerFinalScore{
+				{Principal: *data.NewGuestPrincipal(stranger), Points: 50},
+			}}
+			for i, player := range players {
+				request.Scores = append(request.Scores, realtime.PlayerFinalScore{Principal: player, Points: test.points[i]})
+			}
+			result, err := fixture.service.EndGame(ctx, request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ranks, winners []int
+			for _, score := range result.FinalScores {
+				ranks = append(ranks, score.FinalRank)
+				if score.IsWinner {
+					winners = append(winners, 1)
+				} else {
+					winners = append(winners, 0)
+				}
+			}
+			if !slices.Equal(ranks, test.ranks) || !slices.Equal(winners, test.winners) {
+				t.Errorf("%s: got ranks %v and winners %v", roomCode, ranks, winners)
+			}
+
+			repeated, err := fixture.service.EndGame(ctx, request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.EqualFunc(result.FinalScores, repeated.FinalScores, func(a, b *data.GameFinalScore) bool { return *a == *b }) {
+				t.Errorf("%s: a repeated save returned another result", roomCode)
+			}
+		}
+	})
+
 	t.Run("only strangers' scores are refused for good", func(t *testing.T) {
 		game := fixture.startGame(t, "STRAY002")
 		_, err := fixture.service.EndGame(ctx, realtime.GameEndRequest{
