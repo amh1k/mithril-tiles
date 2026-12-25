@@ -61,7 +61,7 @@ Each `Room` owns transient match state:
 - round and game state;
 - current drawer and private word;
 - scores, correct-guess tracking, and bounded chat history;
-- canvas revision and the strokes of the active round (at most 2000);
+- canvas revision and the strokes of the active round (at most 4000);
 - timer cancellation and lifecycle transitions;
 - round-scoped bot runtimes.
 
