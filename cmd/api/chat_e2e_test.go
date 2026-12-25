@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -172,11 +173,22 @@ func TestChat(t *testing.T) {
 		t.Fatalf("expected status %d, got %d", http.StatusCreated, resp.StatusCode)
 	}
 
+	responseBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The host may have to guess the word.
+	for _, secret := range []string{word.Text, word.ID.String(), "word_text", "word_id"} {
+		if bytes.Contains(responseBody, []byte(secret)) {
+			t.Fatalf("the start response contains %q: %s", secret, responseBody)
+		}
+	}
+
 	var input struct {
 		Game             data.Game              `json:"game"`
 		GameParticipants []data.GameParticipant `json:"game_participants"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&input); err != nil {
+	if err := json.Unmarshal(responseBody, &input); err != nil {
 		t.Fatal(err)
 	}
 

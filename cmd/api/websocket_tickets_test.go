@@ -234,7 +234,7 @@ func TestWebSocketTicketAuthentication(t *testing.T) {
 	app.config.cors.trustedOrigins = []string{"https://app.example.com"}
 
 	unauthenticated, err := http.Post(
-		server.URL+"/v1/rooms/browser-room/ws-ticket",
+		server.URL+"/v1/rooms/BROWSER1/ws-ticket",
 		"application/json",
 		nil,
 	)
@@ -254,8 +254,8 @@ func TestWebSocketTicketAuthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ticket := requestWebSocketTicket(t, server, *token, "browser-room")
-	conn := dialWebSocketWithTicket(t, server, "browser-room", ticket.Plaintext)
+	ticket := requestWebSocketTicket(t, server, *token, "BROWSER1")
+	conn := dialWebSocketWithTicket(t, server, "BROWSER1", ticket.Plaintext)
 	readCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 	_, welcome, err := conn.Read(readCtx)
 	cancel()
@@ -268,7 +268,7 @@ func TestWebSocketTicketAuthentication(t *testing.T) {
 	conn.CloseNow()
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") +
-		"/v1/rooms/browser-room/ws?ticket=" + url.QueryEscape(ticket.Plaintext)
+		"/v1/rooms/BROWSER1/ws?ticket=" + url.QueryEscape(ticket.Plaintext)
 	reused, response, err := websocket.Dial(context.Background(), wsURL, nil)
 	if reused != nil {
 		reused.CloseNow()
@@ -281,9 +281,9 @@ func TestWebSocketTicketAuthentication(t *testing.T) {
 	}
 	response.Body.Close()
 
-	allowedOriginTicket := requestWebSocketTicket(t, server, *token, "allowed-origin")
+	allowedOriginTicket := requestWebSocketTicket(t, server, *token, "ALLOWED1")
 	allowedOriginURL := "ws" + strings.TrimPrefix(server.URL, "http") +
-		"/v1/rooms/allowed-origin/ws?ticket=" +
+		"/v1/rooms/ALLOWED1/ws?ticket=" +
 		url.QueryEscape(allowedOriginTicket.Plaintext)
 	allowedOrigin, response, err := websocket.Dial(
 		context.Background(),
@@ -300,9 +300,9 @@ func TestWebSocketTicketAuthentication(t *testing.T) {
 	}
 	allowedOrigin.CloseNow()
 
-	rejectedOriginTicket := requestWebSocketTicket(t, server, *token, "rejected-origin")
+	rejectedOriginTicket := requestWebSocketTicket(t, server, *token, "REJECTED")
 	rejectedOriginURL := "ws" + strings.TrimPrefix(server.URL, "http") +
-		"/v1/rooms/rejected-origin/ws?ticket=" +
+		"/v1/rooms/REJECTED/ws?ticket=" +
 		url.QueryEscape(rejectedOriginTicket.Plaintext)
 	rejectedOrigin, response, err := websocket.Dial(
 		context.Background(),
@@ -322,9 +322,9 @@ func TestWebSocketTicketAuthentication(t *testing.T) {
 	}
 	response.Body.Close()
 
-	roomBound := requestWebSocketTicket(t, server, *token, "correct-room")
+	roomBound := requestWebSocketTicket(t, server, *token, "CORRECT1")
 	wrongURL := "ws" + strings.TrimPrefix(server.URL, "http") +
-		"/v1/rooms/wrong-room/ws?ticket=" + url.QueryEscape(roomBound.Plaintext)
+		"/v1/rooms/WRONG123/ws?ticket=" + url.QueryEscape(roomBound.Plaintext)
 	wrongRoom, response, err := websocket.Dial(context.Background(), wrongURL, nil)
 	if wrongRoom != nil {
 		wrongRoom.CloseNow()
@@ -337,11 +337,11 @@ func TestWebSocketTicketAuthentication(t *testing.T) {
 	}
 	response.Body.Close()
 
-	correctRoom := dialWebSocketWithTicket(t, server, "correct-room", roomBound.Plaintext)
+	correctRoom := dialWebSocketWithTicket(t, server, "CORRECT1", roomBound.Plaintext)
 	correctRoom.CloseNow()
 
 	missingURL := "ws" + strings.TrimPrefix(server.URL, "http") +
-		"/v1/rooms/missing-ticket/ws"
+		"/v1/rooms/MISSING1/ws"
 	missing, response, err := websocket.Dial(context.Background(), missingURL, nil)
 	if missing != nil {
 		missing.CloseNow()

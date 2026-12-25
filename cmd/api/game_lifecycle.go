@@ -89,6 +89,11 @@ func (s *gameLifecycleService) StartGame(
 		StartedAt:         startedAt,
 	}
 	game, err = s.models.Games.InsertWithTx(ctx, tx, game)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "22") {
+		// The settings are the only free-form value of a game.
+		return nil, fmt.Errorf("%w: %w", realtime.ErrInvalidSettings, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("insert game: %w", err)
 	}

@@ -10,19 +10,21 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
-	"github.com/julienschmidt/httprouter"
 	"mithrilTiles.abdulmoiz.net/internal/data"
 	"mithrilTiles.abdulmoiz.net/internal/realtime"
 )
 
 func (app *application) createWebSocketTicketHandler(w http.ResponseWriter, r *http.Request) {
-	params := httprouter.ParamsFromContext(r.Context())
-	roomID := params.ByName("roomID")
-	if roomID == "" {
-		app.badRequestResponse(w, r, errors.New("missing room id"))
+	roomID, ok := app.readRoomCode(w, r)
+	if !ok {
 		return
 	}
 	if !app.ensureRoomCodePlayable(w, r, roomID) {
+		return
+	}
+	// A browser cannot see why a WebSocket was refused, so tell it here.
+	if err := app.roomManager.CanJoin(roomID, *app.contextGetPrincipal(r)); err != nil {
+		app.roomErrorResponse(w, r, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -45,10 +47,8 @@ func (app *application) createWebSocketTicketHandler(w http.ResponseWriter, r *h
 }
 
 func (app *application) handleWebSocket(w http.ResponseWriter, r *http.Request) {
-	params := httprouter.ParamsFromContext(r.Context())
-	roomID := params.ByName("roomID")
-	if roomID == "" {
-		app.badRequestResponse(w, r, errors.New("missing room id"))
+	roomID, ok := app.readRoomCode(w, r)
+	if !ok {
 		return
 	}
 	if !app.ensureRoomCodePlayable(w, r, roomID) {
@@ -96,20 +96,31 @@ func (app *application) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 	app.roomManager.ServePlayer(r.Context(), conn, room, principal)
 }
 
+const (
+	// startRequestTimeout leaves time to answer before the server's write timeout.
+	startRequestTimeout = 8 * time.Second
+	maxSettingsBytes    = 4 << 10
+)
+
 func (app *application) handleStartGame(w http.ResponseWriter, r *http.Request) {
-	// fmt.Println("We are ehre boys")
-	params := httprouter.ParamsFromContext(r.Context())
-	roomCode := params.ByName("roomID")
-	if roomCode == "" {
-		app.badRequestResponse(w, r, errors.New("missing room id"))
+	ctx, cancel := context.WithTimeout(r.Context(), startRequestTimeout)
+	defer cancel()
+	r = r.WithContext(ctx)
+
+	roomCode, ok := app.readRoomCode(w, r)
+	if !ok {
+		return
+	}
+	room, err := app.roomManager.FindRoom(roomCode)
+	if err != nil {
+		app.roomErrorResponse(w, r, err)
 		return
 	}
 	var input struct {
 		WordPackID       uuid.UUID       `json:"word_pack_id"`
 		SettingsSnapshot json.RawMessage `json:"settings_snapshot"`
 	}
-	err := app.readJSON(w, r, &input)
-	if err != nil {
+	if err := app.readJSON(w, r, &input); err != nil {
 		app.badRequestResponse(w, r, err)
 		return
 	}
@@ -120,6 +131,10 @@ func (app *application) handleStartGame(w http.ResponseWriter, r *http.Request) 
 	if len(input.SettingsSnapshot) == 0 {
 		input.SettingsSnapshot = json.RawMessage(`{}`)
 	}
+	if len(input.SettingsSnapshot) > maxSettingsBytes {
+		app.badRequestResponse(w, r, fmt.Errorf("settings_snapshot must not be larger than %d bytes", maxSettingsBytes))
+		return
+	}
 	var settings map[string]json.RawMessage
 	if err := json.Unmarshal(input.SettingsSnapshot, &settings); err != nil || settings == nil {
 		app.badRequestResponse(w, r, errors.New("settings_snapshot must be a JSON object"))
@@ -128,47 +143,48 @@ func (app *application) handleStartGame(w http.ResponseWriter, r *http.Request) 
 	if !app.ensureRoomCodeUnused(w, r, roomCode) {
 		return
 	}
-	room, err := app.roomManager.FindRoom(roomCode)
-	if err != nil {
-		app.errorResponse(w, r, http.StatusNotFound, err.Error())
-		return
-	}
 
-	principal := app.contextGetPrincipal(r)
-
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
 	result, err := room.StartGame(ctx, realtime.GameStartRequest{
-		RequestedBy:      principal.ID(),
+		RequestedBy:      app.contextGetPrincipal(r).ID(),
 		WordPackID:       input.WordPackID,
 		SettingsSnapshot: input.SettingsSnapshot,
 	})
 	if err != nil {
-		switch {
-		case errors.Is(err, realtime.ErrOnlyHostCanStart):
-			app.errorResponse(w, r, http.StatusForbidden, err.Error())
-		case errors.Is(err, realtime.ErrNotEnoughPlayers):
-			app.badRequestResponse(w, r, err)
-		case errors.Is(err, realtime.ErrWordPackUnavailable):
-			app.errorResponse(w, r, http.StatusUnprocessableEntity, err.Error())
-		case errors.Is(err, realtime.ErrGameStartInProgress),
-			errors.Is(err, realtime.ErrGameAlreadyStarted),
-			errors.Is(err, realtime.ErrRoomClosed):
-			app.errorResponse(w, r, http.StatusConflict, err.Error())
-		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-			return
-		default:
-			app.serverErrorResponse(w, r, err)
-		}
+		app.roomErrorResponse(w, r, err)
 		return
 	}
 	err = app.writeJSON(w, http.StatusCreated, envelope{
 		"game":              result.Game,
 		"game_participants": result.Participants,
-		"round":             result.Round,
+		"round":             newStartedRound(result.Round),
 	}, nil)
 	if err != nil {
 		app.serverErrorResponse(w, r, err)
+	}
+}
+
+// startedRound is a round without its word. The host may have to guess it.
+type startedRound struct {
+	ID                  uuid.UUID  `json:"id"`
+	GameID              uuid.UUID  `json:"game_id"`
+	RoundNumber         int        `json:"round_number"`
+	DrawerParticipantID uuid.UUID  `json:"drawer_participant_id"`
+	Status              string     `json:"status"`
+	DurationSeconds     int        `json:"duration_seconds"`
+	StartedAt           time.Time  `json:"started_at"`
+	EndedAt             *time.Time `json:"ended_at"`
+}
+
+func newStartedRound(round *data.GameRound) startedRound {
+	return startedRound{
+		ID:                  round.ID,
+		GameID:              round.GameID,
+		RoundNumber:         round.RoundNumber,
+		DrawerParticipantID: round.DrawerParticipantID,
+		Status:              round.Status,
+		DurationSeconds:     round.DurationSeconds,
+		StartedAt:           round.StartedAt,
+		EndedAt:             round.EndedAt,
 	}
 }
 
@@ -182,7 +198,7 @@ func (app *application) ensureRoomCodePlayable(
 
 	hasClosedGame, err := app.models.Games.HasClosedForRoom(ctx, roomCode)
 	if err != nil {
-		app.serverErrorResponse(w, r, fmt.Errorf("check room code state: %w", err))
+		app.roomErrorResponse(w, r, fmt.Errorf("check room code state: %w", err))
 		return false
 	}
 	if hasClosedGame {
@@ -208,7 +224,7 @@ func (app *application) ensureRoomCodeUnused(
 
 	hasGame, err := app.models.Games.HasAnyForRoom(ctx, roomCode)
 	if err != nil {
-		app.serverErrorResponse(w, r, fmt.Errorf("check room code availability: %w", err))
+		app.roomErrorResponse(w, r, fmt.Errorf("check room code availability: %w", err))
 		return false
 	}
 	if hasGame {
