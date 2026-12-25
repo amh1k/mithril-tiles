@@ -363,6 +363,9 @@ func TestIncomingMessagesAreLimited(t *testing.T) {
 	clients["Other"].await("[Host]: " + long + "\n")
 	clients["Host"].await("at most 500 characters")
 
+	// A slow machine takes long enough for the limits to recover a little.
+	started := time.Now()
+	recovered := func(perSecond float64) int { return int(perSecond*time.Since(started).Seconds()) + 1 }
 	for range 50 {
 		clients["Other"].say("spam")
 	}
@@ -390,7 +393,7 @@ func TestIncomingMessagesAreLimited(t *testing.T) {
 	strokes := slices.Clone(room.strokes)
 	room.mu.Unlock()
 	// The invalid stroke used one of the 240 that are accepted at once.
-	if len(strokes) < 239 || len(strokes) >= 600 || strokes[0].ToX != 1 {
+	if len(strokes) < 239 || len(strokes) > 240+recovered(120) || strokes[0].ToX != 1 {
 		t.Fatalf("%d strokes were accepted", len(strokes))
 	}
 	clients["Other"].mu.Lock()
@@ -404,7 +407,7 @@ func TestIncomingMessagesAreLimited(t *testing.T) {
 		}
 	}
 	clients["Other"].mu.Unlock()
-	if notices > 2 || spam > 20 {
+	if notices > 1+recovered(1/chatNoticeInterval.Seconds()) || spam > 10+recovered(5) {
 		t.Fatalf("got %d notices and %d of 50 spam messages", notices, spam)
 	}
 

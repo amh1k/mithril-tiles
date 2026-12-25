@@ -36,8 +36,7 @@ func drainContains(player *Player, text string) bool {
 }
 
 func TestNewConnectionTakesOverTheSeat(t *testing.T) {
-	settings := fastSettings()
-	settings.RoundDuration = time.Minute
+	settings := untimedSettings()
 	room := newRunningRoom(t, &fakeLifecycle{}, settings)
 	host, other := guest("Host"), guest("Other")
 	players := map[string]*Player{"Host": join(t, room, host), "Other": join(t, room, other)}
@@ -98,8 +97,7 @@ func TestTakeoverWorksInAFullRoomAndNewPlayersAreRefused(t *testing.T) {
 }
 
 func TestHeldSeatKeepsRoleAndScoreUntilReturn(t *testing.T) {
-	settings := fastSettings()
-	settings.RoundDuration = time.Minute
+	settings := untimedSettings()
 	settings.ReconnectGrace = time.Minute
 	room := newRunningRoom(t, &fakeLifecycle{}, settings)
 	host, other := guest("Host"), guest("Other")

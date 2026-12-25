@@ -105,6 +105,21 @@ func fastSettings() RoomSettings {
 	}.withDefaults()
 }
 
+// untimedSettings are for tests that make guesses or players leave during a round:
+// a slow machine must not end the round or show hints before the test is ready.
+// The test ends each round with finishRound.
+func untimedSettings() RoomSettings {
+	settings := fastSettings()
+	settings.RoundDuration = time.Hour
+	settings.HintTimes = []time.Duration{time.Hour}
+	return settings
+}
+
+// finishRound does what the round timer would do.
+func (r *Room) finishRound(number int) {
+	r.goSafe("round end", func() { r.endRound(number) })
+}
+
 func newRunningRoom(t *testing.T, lifecycle GameLifecycle, settings RoomSettings) *Room {
 	t.Helper()
 	room, err := NewRoom("FLOW0001", lifecycle, func(string) {})
@@ -185,13 +200,20 @@ func waitForState(t *testing.T, room *Room, state GameState) {
 	})
 }
 
+// guess returns once the room has judged the guess.
 func (r *Room) guess(t *testing.T, principal data.Principal, text string) {
 	t.Helper()
 	r.mu.Lock()
-	command := SubmitGuessCommand{ParticipantID: principal.ID(), Text: text, GameID: r.gameID, RoundNo: r.currentRoundNo}
+	handled := make(chan struct{})
+	command := SubmitGuessCommand{ParticipantID: principal.ID(), Text: text, GameID: r.gameID, RoundNo: r.currentRoundNo, handled: handled}
 	r.mu.Unlock()
 	if err := r.SubmitGuess(context.Background(), command); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-handled:
+	case <-r.done:
+		t.Fatal("the room closed before the guess was judged")
 	}
 }
 
@@ -280,9 +302,7 @@ func TestStartSurvivesCanceledRequest(t *testing.T) {
 
 func TestScoresAreShownAndSavedConsistently(t *testing.T) {
 	lifecycle := &fakeLifecycle{}
-	settings := fastSettings()
-	settings.HintTimes = []time.Duration{time.Hour}
-	room := newRunningRoom(t, lifecycle, settings)
+	room := newRunningRoom(t, lifecycle, untimedSettings())
 	host, other := guest("Host"), guest("Other")
 	hostPlayer := join(t, room, host)
 	join(t, room, other)
@@ -294,9 +314,6 @@ func TestScoresAreShownAndSavedConsistently(t *testing.T) {
 	room.guess(t, drawer, "castle") // must not count
 	room.guess(t, guesser, "castle")
 	room.guess(t, guesser, "castle") // must not count twice
-	eventually(t, "the guess counts", func() bool {
-		return room.inspect(func() bool { return room.correctGuesses == 1 })
-	})
 	for _, player := range lastSnapshot(t, hostPlayer).Players {
 		want := 0
 		if player.ID == guesser.ID() {
@@ -307,6 +324,7 @@ func TestScoresAreShownAndSavedConsistently(t *testing.T) {
 		}
 	}
 
+	room.finishRound(1)
 	waitForRound(t, room, 2)
 	for _, player := range lastSnapshot(t, hostPlayer).Players {
 		want := map[uuid.UUID]int{drawer.ID(): 2, guesser.ID(): 5}[player.ID]
@@ -315,6 +333,7 @@ func TestScoresAreShownAndSavedConsistently(t *testing.T) {
 		}
 	}
 
+	room.finishRound(2)
 	waitForState(t, room, GameStateCompleted)
 	lifecycle.mu.Lock()
 	defer lifecycle.mu.Unlock()
@@ -348,7 +367,7 @@ func TestRoundSavesAreRetriedWithoutRepeatingTheDrawerBonus(t *testing.T) {
 		return nil
 	}
 	lifecycle := &fakeLifecycle{onEndRound: failTwice, onStartRound: failTwice, onEndGame: failTwice}
-	room := newRunningRoom(t, lifecycle, fastSettings())
+	room := newRunningRoom(t, lifecycle, untimedSettings())
 	host, other := guest("Host"), guest("Other")
 	join(t, room, host)
 	join(t, room, other)
@@ -357,6 +376,9 @@ func TestRoundSavesAreRetriedWithoutRepeatingTheDrawerBonus(t *testing.T) {
 	}
 	drawer, guesser := roles(room, host, other)
 	room.guess(t, guesser, "castle")
+	room.finishRound(1)
+	waitForRound(t, room, 2)
+	room.finishRound(2)
 
 	waitForState(t, room, GameStateCompleted)
 	if points, _ := pointsOf(lifecycle.endGames[0].Scores, drawer); points != 2 {
@@ -383,7 +405,6 @@ func TestGuessDuringRoundSaveDoesNotCount(t *testing.T) {
 	_, guesser := roles(room, host, other)
 	<-saving
 	room.guess(t, guesser, "castle")
-	room.broadcast <- "guess was processed" // the room loop is sequential
 	close(release)
 
 	waitForState(t, room, GameStateCompleted)
@@ -423,7 +444,7 @@ func TestGameIsAbandonedWhenARoundCannotBeSaved(t *testing.T) {
 
 func TestFinalScoresContainOnlyRecordedParticipants(t *testing.T) {
 	lifecycle := &fakeLifecycle{}
-	room := newRunningRoom(t, lifecycle, fastSettings())
+	room := newRunningRoom(t, lifecycle, untimedSettings())
 	host, other, lobbyLeaver, passerby, lateJoiner := guest("Host"), guest("Other"), guest("Leaver"), guest("Passerby"), guest("Late")
 	join(t, room, host)
 	join(t, room, other)
@@ -440,9 +461,12 @@ func TestFinalScoresContainOnlyRecordedParticipants(t *testing.T) {
 		t.Fatal(err)
 	}
 	removeForGood(room, join(t, room, passerby))
+	room.finishRound(1)
 	waitForRound(t, room, totalRounds)
 	join(t, room, lateJoiner)
+	room.guess(t, lateJoiner, "castle") // recorded participants only
 
+	room.finishRound(totalRounds)
 	waitForState(t, room, GameStateCompleted)
 	scores := lifecycle.endGames[0].Scores
 	if len(scores) != 2 {
@@ -456,20 +480,25 @@ func TestFinalScoresContainOnlyRecordedParticipants(t *testing.T) {
 }
 
 func TestTooFewPlayersAtRoundStartFinishesTheGame(t *testing.T) {
-	lifecycle := &fakeLifecycle{}
-	settings := fastSettings()
-	settings.InterRoundPause = 50 * time.Millisecond
-	room := newRunningRoom(t, lifecycle, settings)
+	saving, release := make(chan struct{}), make(chan struct{})
+	lifecycle := &fakeLifecycle{onEndRound: func(call int) error {
+		if call == 1 {
+			close(saving)
+			<-release
+		}
+		return nil
+	}}
+	room := newRunningRoom(t, lifecycle, fastSettings())
 	host, other := guest("Host"), guest("Other")
 	join(t, room, host)
 	otherPlayer := join(t, room, other)
 	if err := startGame(room, host); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "round 1 is saved", func() bool {
-		return lifecycle.read(func() bool { return len(lifecycle.endRounds) == 1 })
-	})
+	<-saving
 	removeForGood(room, otherPlayer)
+	room.broadcast <- "removal was processed"
+	close(release)
 
 	waitForState(t, room, GameStateCompleted)
 	if len(lifecycle.startRounds) != 0 || len(lifecycle.endGames[0].Scores) != 2 {
@@ -478,9 +507,15 @@ func TestTooFewPlayersAtRoundStartFinishesTheGame(t *testing.T) {
 }
 
 func TestRoundStartContinuesWhenAPlayerReturns(t *testing.T) {
-	lifecycle := &fakeLifecycle{}
+	saving, release := make(chan struct{}), make(chan struct{})
+	lifecycle := &fakeLifecycle{onEndRound: func(call int) error {
+		if call == 1 {
+			close(saving)
+			<-release
+		}
+		return nil
+	}}
 	settings := fastSettings()
-	settings.InterRoundPause = 50 * time.Millisecond
 	settings.ReconnectGrace = time.Minute
 	room := newRunningRoom(t, lifecycle, settings)
 	host, other := guest("Host"), guest("Other")
@@ -489,11 +524,10 @@ func TestRoundStartContinuesWhenAPlayerReturns(t *testing.T) {
 	if err := startGame(room, host); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "round 1 is saved", func() bool {
-		return lifecycle.read(func() bool { return len(lifecycle.endRounds) == 1 })
-	})
+	<-saving
 	removeForGood(room, otherPlayer)
 	room.broadcast <- "removal was processed"
+	close(release)
 	join(t, room, other)
 	waitForRound(t, room, 2)
 }

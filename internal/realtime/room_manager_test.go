@@ -46,6 +46,21 @@ func waitUntilGone(t *testing.T, manager *RoomManager, code string) {
 	})
 }
 
+// joinNewLobby shortens the grace period only once somebody is in the room, which
+// could otherwise close before a slow test has joined it.
+func joinNewLobby(t *testing.T, manager *RoomManager, code string, host data.Principal, grace time.Duration) (*Room, *Player) {
+	t.Helper()
+	settings := manager.roomSettings
+	settings.EmptyRoomGrace = time.Hour
+	manager.SetRoomSettings(settings)
+	room := openRoom(t, manager, code, host)
+	player := join(t, room, host)
+	room.mu.Lock()
+	room.settings.EmptyRoomGrace = grace
+	room.mu.Unlock()
+	return room, player
+}
+
 func TestEmptyLobbiesClose(t *testing.T) {
 	manager := newTestManager(t, func(settings *RoomSettings) {
 		settings.EmptyRoomGrace = 50 * time.Millisecond
@@ -56,8 +71,7 @@ func TestEmptyLobbiesClose(t *testing.T) {
 	openRoom(t, manager, "NOBODY", host)
 	waitUntilGone(t, manager, "NOBODY")
 
-	room := openRoom(t, manager, "ONLYBOTS", host)
-	player := join(t, room, host)
+	room, player := joinNewLobby(t, manager, "ONLYBOTS", host, 50*time.Millisecond)
 	addBot(t, room, host, "Bot")
 	select {
 	case <-room.done:
@@ -72,11 +86,10 @@ func TestFailedStartInAnEmptyRoomClosesIt(t *testing.T) {
 	saving, release := make(chan struct{}), make(chan struct{})
 	manager := NewRoomManager(&fakeLifecycle{onStartGame: func(int) error { close(saving); <-release; return errDatabaseDown }})
 	settings := fastSettings()
-	settings.EmptyRoomGrace = 20 * time.Millisecond
 	manager.SetRoomSettings(settings)
 	host := guest("Host")
-	room := openRoom(t, manager, "FAILED", host)
-	players := []*Player{join(t, room, host), join(t, room, guest("Other"))}
+	room, hostPlayer := joinNewLobby(t, manager, "FAILED", host, 20*time.Millisecond)
+	players := []*Player{hostPlayer, join(t, room, guest("Other"))}
 	go func() { _ = startGame(room, host) }()
 	<-saving
 	for _, player := range players {

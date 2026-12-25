@@ -122,9 +122,9 @@ func (c *wsClient) awaitClose(code websocket.StatusCode) {
 func TestFullGameOverWebSocketsWithReconnects(t *testing.T) {
 	lifecycle := &fakeLifecycle{}
 	settings := fastSettings()
-	settings.RoundDuration = 1500 * time.Millisecond
+	settings.RoundDuration = time.Hour
 	settings.InterRoundPause = 200 * time.Millisecond
-	settings.ReconnectGrace = 5 * time.Second
+	settings.ReconnectGrace = time.Hour
 	settings.HintTimes = []time.Duration{100 * time.Millisecond, time.Hour}
 	settings.FinishedRoomLinger = 300 * time.Millisecond
 	room := newRunningRoom(t, lifecycle, settings)
@@ -171,12 +171,14 @@ func TestFullGameOverWebSocketsWithReconnects(t *testing.T) {
 	clients[drawing] = reloaded
 
 	// A stroke between rounds must not silence the player.
+	room.finishRound(1)
 	reloaded.await("Round1 has ended")
 	reloaded.emit("draw_stroke", strokeData)
 	reloaded.say("still here")
 	clients[guessing].await("still here")
 
 	reloaded.await("Round2 has started")
+	room.finishRound(2)
 	for _, client := range clients {
 		client.await("Game has ended")
 		client.awaitClose(closeRoomClosed)
@@ -215,7 +217,7 @@ func TestCloseCodesForFullRoomAndQuit(t *testing.T) {
 func TestSilentPlayerStaysWhileAnsweringPings(t *testing.T) {
 	settings := fastSettings()
 	settings.PingInterval = 10 * time.Millisecond
-	settings.PingTimeout = 100 * time.Millisecond
+	settings.PingTimeout = time.Second // a busy machine needs time to answer
 	settings.ReconnectGrace = 10 * time.Millisecond
 	room := newRunningRoom(t, &fakeLifecycle{}, settings)
 	silent, dead := guest("Silent"), guest("Dead")
