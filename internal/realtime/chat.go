@@ -172,7 +172,8 @@ func (r *Room) findRecipientLocked(input string) (name, text string, matches []*
 }
 
 // playersCalledLocked prefers the names shown in the room, which are unique, to
-// the original ones.
+// the original ones. An original name that is not shown matches nobody, because
+// it may be the word.
 func (r *Room) playersCalledLocked(name string) []*Player {
 	key := nameKey(name)
 	var matches []*Player
@@ -180,7 +181,7 @@ func (r *Room) playersCalledLocked(name string) []*Player {
 		if nameKey(player.name()) == key {
 			return []*Player{player}
 		}
-		if nameKey(player.Principal.DisplayName()) == key {
+		if original := cleanText(player.Principal.DisplayName()); nameKey(original) == key && player.goesBy(original) {
 			matches = append(matches, player)
 		}
 	}

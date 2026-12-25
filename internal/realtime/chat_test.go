@@ -272,6 +272,57 @@ func TestNamesAreDistinctAndClean(t *testing.T) {
 	}
 }
 
+// The drawer knows the word and could put it into a name.
+func TestNamesDoNotTellTheWord(t *testing.T) {
+	room := newRunningRoom(t, &fakeLifecycle{}, untimedSettings())
+	host, other := guest("Host"), guest("Other")
+	players := map[string]*Player{"Host": join(t, room, host), "Other": join(t, room, other)}
+	if err := startGame(room, host); err != nil {
+		t.Fatal(err)
+	}
+	drawer, guesser := roles(room, host, other)
+	watcher := players[guesser.DisplayName()]
+	rename := func(principal data.Principal, name string) data.Principal {
+		renamed := *principal.GuestSession
+		renamed.DisplayName = name
+		return data.Principal{Type: principal.Type, GuestSession: &renamed}
+	}
+	received(watcher)
+
+	replaced := join(t, room, rename(drawer, "The Castle")) // while still connected
+	disconnect(room, replaced)
+	returned := join(t, room, rename(drawer, "castle"))
+	if got := returned.name(); got != drawer.DisplayName() {
+		t.Errorf("the drawer returned as %q", got)
+	}
+	removeForGood(room, join(t, room, guest("It's a CASTLE!")))
+	first, second := join(t, room, guest("castle")), join(t, room, guest("Castle"))
+	if first.name() != "Player" || second.name() != "Player (2)" {
+		t.Errorf("new players are called %q and %q", first.name(), second.name())
+	}
+	room.say(first, "hello")
+	room.whisper(first, watcher.name()+" hello")
+	room.sendUserList(watcher)
+	room.sendHistory(watcher, 100)
+	room.whisper(watcher, "Player hello")
+	if !strings.Contains(received(first), "hello") {
+		t.Error("the shown name does not reach its player")
+	}
+	if got := received(watcher); strings.Contains(strings.ToLower(got), "castle") {
+		t.Errorf("the guesser learned the word: %s", got)
+	}
+	room.whisper(watcher, "castle hello")
+	if got := received(watcher); got != "User 'castle' not found\n" {
+		t.Errorf("a hidden name was confirmed: %q", got)
+	}
+	if got := neutralName("player"); got != "Guest" {
+		t.Errorf("the neutral name is %q", got)
+	}
+	if ordinary := join(t, room, guest("Castleford")); ordinary.name() != "Castleford" {
+		t.Errorf("an ordinary name became %q", ordinary.name())
+	}
+}
+
 func TestDirectMessageRecipients(t *testing.T) {
 	room := newRunningRoom(t, &fakeLifecycle{}, fastSettings())
 	sender := join(t, room, guest("Sender"))

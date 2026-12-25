@@ -60,6 +60,20 @@ func (p *Player) chatName() string {
 	return strings.NewReplacer("[", "(", "]", ")").Replace(p.name())
 }
 
+// goesBy reports whether the player is shown under their own name, possibly with
+// a number added.
+func (p *Player) goesBy(name string) bool {
+	return strings.HasPrefix(p.name(), name)
+}
+
+// neutralName replaces a name that would tell the others the word.
+func neutralName(word string) string {
+	if mentionsAnswer("Player", word) {
+		return "Guest"
+	}
+	return "Player"
+}
+
 // assignLabelLocked must run before the player is seated.
 func (r *Room) assignLabelLocked(player *Player) {
 	taken := map[string]bool{systemName: true}
@@ -67,6 +81,9 @@ func (r *Room) assignLabelLocked(player *Player) {
 		taken[nameKey(other.name())] = true
 	}
 	name := player.name()
+	if r.RoundState == RoundStateStarted && mentionsAnswer(name, r.currentWord) {
+		name = neutralName(r.currentWord)
+	}
 	label := name
 	for n := 2; taken[nameKey(label)]; n++ {
 		label = fmt.Sprintf("%s (%d)", name, n)

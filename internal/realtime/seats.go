@@ -46,7 +46,9 @@ func (r *Room) handleJoin(request joinRequest) {
 	if previous != nil {
 		r.vacateLocked(previous)
 		player.seatOrder = previous.seatOrder
-		if player.name() == cleanText(previous.Principal.DisplayName()) {
+		// A new name could tell the others the word, so it has to wait for the
+		// next game.
+		if r.gameState != GameStateIdle || player.name() == cleanText(previous.Principal.DisplayName()) {
 			player.label = previous.label
 		}
 		if samePlayer(r.HostPlayer, player) {
