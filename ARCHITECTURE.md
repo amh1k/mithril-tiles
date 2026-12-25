@@ -46,7 +46,7 @@ It does not decide the drawer, validate guesses, expose the secret word, calcula
 
 ### Go API
 
-The Go API provides HTTP endpoints for identities, guest sessions, word packs, persistent bot profiles, game records, final scores, and WebSocket ticket issuance. Middleware authenticates user and guest principals, enforces administrator-only catalog management, validates trusted origins, and applies request rate limits. Requests from visitors who are not signed in are limited by address, expensive signed-in requests by person, and password attempts by account.
+The Go API provides HTTP endpoints for identities, guest sessions, word packs, persistent bot profiles, game records, final scores, and WebSocket ticket issuance. Middleware authenticates user and guest principals, enforces administrator-only catalog management, validates trusted origins, and applies request rate limits. Requests from visitors who are not signed in are limited by address, expensive signed-in requests by person, and sign-in attempts by account and address together, with a looser limit per account.
 
 During gameplay it is the authoritative gatekeeper. It verifies principal identity, drawer authorization, round state, game identity, and score transitions before sending realtime updates.
 

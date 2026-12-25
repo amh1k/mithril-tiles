@@ -166,7 +166,7 @@ Detailed engineering references:
 | Realtime backend | Go 1.26, `net/http`, `httprouter`, `coder/websocket` |
 | Persistence | PostgreSQL, `pgx`, `golang-migrate` |
 | Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS |
-| State and validation | Zustand, TanStack Query, React Hook Form, Zod |
+| State and validation | TanStack Query, React Hook Form, Zod |
 | Drawing | Native Canvas 2D, Pointer Events, normalized strokes |
 | Verification | Go testing, Testcontainers, Vitest, React Testing Library |
 
@@ -248,9 +248,18 @@ Only one provider is selected at startup. Precedence follows the order below.
 
 The [`Dockerfile`](Dockerfile) builds the API. The container runs as an unprivileged user and listens on `PORT` (default 4000). Pass the variables from [`.env.example`](.env.example) as environment variables. Run **one** instance only, because live rooms exist in the memory of one process.
 
+### Deployment order
+
+Deploy the frontend first, then the API. The new frontend works with the old API, but an old frontend has two problems with the new API:
+
+- It does not accept the new response to starting a game. The host sees an error, although the game starts.
+- It reconnects after every disconnection. If a player has the game open in two tabs, the tabs keep replacing each other.
+
+Restarting the API ends all running games, so deploy it at a quiet time.
+
 ### Room limits
 
-A server holds at most 1000 open rooms. To change that, override the container command and add the flag `-max-rooms`. One person can have at most 5 open rooms that they created. Rooms close by themselves: a lobby after 60 seconds without people, and a finished game after 60 seconds.
+A server holds at most 1000 open rooms. To change that, override the container command and add the flag `-max-rooms`. One person can have at most 5 open rooms that they created. These limits protect the memory of the server, not its availability: guest access is open to everyone, so somebody with about 200 guest sessions can fill the server for a while. Rooms close by themselves: a lobby after 60 seconds without people, and a finished game after 60 seconds.
 
 ### Stopping and restarting
 
@@ -260,7 +269,12 @@ If the server is killed or crashes, its games stay open in the database. They ar
 
 ### Rate limits behind the website
 
-The Next.js server calls the API for all visitors. Without further settings, the API therefore sees one address for everyone, and visitors who are not signed in share one rate limit. To give each visitor their own limit, set both of these:
+The Next.js server calls the API for all visitors. Without further settings, the API therefore sees one address for everyone, and visitors who are not signed in share one rate limit. This has two effects:
+
+- Many visitors who sign in at the same time can block each other.
+- Somebody who keeps entering wrong passwords for an account can keep its owner from signing in through the website. The strict limit of 10 attempts, then 1 per minute, applies to an account and an address together, but here both people have the same address.
+
+To give each visitor their own limits, set both of these:
 
 | Variable | Where | Value |
 | --- | --- | --- |
