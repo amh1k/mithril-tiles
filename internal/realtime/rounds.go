@@ -55,7 +55,16 @@ func (r *Room) handleStartGame(command gameStartCommand) {
 	}
 	r.broadcastSnapshotLocked()
 
+	// Published before the check below, while a shutdown cancels before it looks
+	// for this: one of the two always notices the other.
+	saving := make(chan struct{})
+	r.savingStart.Store(&saving)
 	r.goSafe("game start", func() {
+		defer close(saving)
+		if r.ctx.Err() != nil {
+			command.result <- GameStartResult{Err: ErrRoomClosed}
+			return
+		}
 		// The save belongs to the room: the host closing the page must not undo it.
 		ctx, cancel := context.WithTimeout(r.ctx, r.settings.StartTimeout)
 		defer cancel()
@@ -67,12 +76,18 @@ func (r *Room) handleStartGame(command gameStartCommand) {
 			r.watchEmptyLocked()
 			r.broadcastSnapshotLocked()
 			r.mu.Unlock()
+			if r.ctx.Err() != nil {
+				err = ErrRoomClosed
+			}
 			command.result <- GameStartResult{Err: err}
 			return
 		}
 		r.savedGameID.Store(&result.Game.ID)
 		if r.ctx.Err() != nil {
-			r.abandonSavedGame()
+			command.result <- GameStartResult{Err: ErrRoomClosed}
+			ctx, cancel := context.WithTimeout(context.Background(), r.settings.StartTimeout)
+			defer cancel()
+			r.abandonSavedGame(ctx)
 			return
 		}
 		r.completeGameStart(request, result)
@@ -491,13 +506,11 @@ func (r *Room) abandonGame(reason string, from GameState) {
 // abandonSavedGame closes the saved game of a room that stopped before its game
 // did. It takes no lock and works on a closed room. Finished games are not
 // affected.
-func (r *Room) abandonSavedGame() {
+func (r *Room) abandonSavedGame(ctx context.Context) {
 	gameID := r.savedGameID.Load()
 	if gameID == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), r.settings.StartTimeout)
-	defer cancel()
 	err := r.gameLifecycle.AbandonGame(ctx, GameAbandonRequest{GameID: *gameID, RoomCode: r.roomCode})
 	if err != nil {
 		slog.Error("could not mark game abandoned", "room_code", r.roomCode, "game_id", *gameID, "error", err)

@@ -1,6 +1,7 @@
 package realtime
 
 import (
+	"context"
 	"log/slog"
 	"runtime/debug"
 	"time"
@@ -42,6 +43,8 @@ func (r *Room) recoverPanic(task string) {
 	}
 	go func() {
 		defer func() { _ = recover() }()
-		r.abandonSavedGame()
+		ctx, cancel := context.WithTimeout(context.Background(), r.settings.StartTimeout)
+		defer cancel()
+		r.abandonSavedGame(ctx)
 	}()
 }

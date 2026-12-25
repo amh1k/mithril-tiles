@@ -34,6 +34,10 @@ func (rm *RoomManager) ServePlayer(ctx context.Context, conn *websocket.Conn, ro
 		return
 	}
 	room, err := rm.GetOrCreateRoom(room.roomCode, *principal)
+	if errors.Is(err, ErrShuttingDown) {
+		conn.Close(websocket.StatusServiceRestart, "service restart")
+		return
+	}
 	if err != nil {
 		conn.Close(websocket.StatusTryAgainLater, "room unavailable")
 		return
@@ -57,6 +61,8 @@ func HandlePlayer(conn *websocket.Conn, room *Room, principal *data.Principal, c
 // servePlayer returns false, with the connection still open, if the room closed
 // for being empty before the player got a seat.
 func servePlayer(ctx context.Context, conn *websocket.Conn, room *Room, principal *data.Principal) (served bool) {
+	room.connections.Add(1)
+	defer room.connections.Add(-1)
 	connectionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -73,7 +79,7 @@ func servePlayer(ctx context.Context, conn *websocket.Conn, room *Room, principa
 	status, reason := websocket.StatusNormalClosure, "connection closed"
 	roomClosed := func() {
 		served = !room.closedEmpty.Load()
-		status, reason = closeRoomClosed, "room closed"
+		status, reason = room.closeStatus()
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -135,7 +141,7 @@ func servePlayer(ctx context.Context, conn *websocket.Conn, room *Room, principa
 			return groupCtx.Err()
 		case <-room.done:
 			// Close before the group is canceled, which would cut the connection.
-			conn.Close(closeRoomClosed, "room closed")
+			conn.Close(room.closeStatus())
 			return ErrRoomClosed
 		}
 	})

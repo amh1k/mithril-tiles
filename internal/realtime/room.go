@@ -182,10 +182,13 @@ type Room struct {
 	settings       RoomSettings
 	deleteRoom     func(roomCode string)
 	creator        principalScoreKey
-	emptyTimer     *time.Timer               // closes a lobby without people
-	closedEmpty    atomic.Bool               // closed by emptyTimer, so the code can be used again
-	savedGameID    atomic.Pointer[uuid.UUID] // readable without mu, see abandonSavedGame
-	seatChanged    chan struct{}             // wakes waitForNextRound
+	emptyTimer     *time.Timer // closes a lobby without people
+	restarting     atomic.Bool // closed because the server stops
+	connections    atomic.Int32
+	savingStart    atomic.Pointer[chan struct{}] // closed once a new game is saved or refused
+	closedEmpty    atomic.Bool                   // closed by emptyTimer, so the code can be used again
+	savedGameID    atomic.Pointer[uuid.UUID]     // readable without mu, see abandonSavedGame
+	seatChanged    chan struct{}                 // wakes waitForNextRound
 
 	//drawing
 	drawStroke   chan DrawStroke
