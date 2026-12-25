@@ -28,6 +28,7 @@ import {
 } from "@/features/rooms/round-transition";
 import { useBotControls } from "@/features/rooms/use-bot-controls";
 import { useFinalScores } from "@/features/rooms/use-final-scores";
+import { useLeaveByLink } from "@/features/rooms/use-leave-by-link";
 import { useStartGame } from "@/features/rooms/use-start-game";
 import { useWordPacks } from "@/features/rooms/use-word-packs";
 import { WordPackSelectionPanel } from "@/features/rooms/word-pack-selection-panel";
@@ -44,6 +45,7 @@ export function RoomShell(props: RoomShellProps) {
 
 function Room({ principal, roomCode }: RoomShellProps) {
   const socket = useRoomSocket({ principalId: principal.id, roomCode });
+  useLeaveByLink(socket.leave);
   const [showConnectionSuccess, setShowConnectionSuccess] = useState(false);
   const hasConnectedRef = useRef(false);
   // Derived from the socket alone, so nothing of another room can be shown.

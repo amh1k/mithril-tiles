@@ -715,6 +715,58 @@ describe("useRoomSocket connection lifecycle", () => {
     expect(latestSocket().url).toContain("ROOM02");
   });
 
+  describe("leaving", () => {
+    const quit = JSON.stringify({ type: "chat_message", data: "/quit" });
+
+    it("gives up the seat without showing an error or reconnecting", async () => {
+      const { result } = await renderRoom();
+      const socket = latestSocket();
+      emit("open");
+      emit("message", snapshotMessage());
+
+      act(() => result.current.leave());
+      expect(socket.sentMessages).toEqual([quit]);
+      act(() => socket.emit("close", { code: 4003 }));
+      browserGoes("offline");
+      browserGoes("online");
+      await advance(60_000);
+
+      expect(result.current).toMatchObject({
+        errorMessage: undefined,
+        failureReason: null,
+        status: "closed",
+      });
+      expect(MockWebSocket.instances).toHaveLength(1);
+    });
+
+    it("does not connect after leaving while waiting for a ticket", async () => {
+      const { result } = renderHook(() =>
+        useRoomSocket({ roomCode: "ROOM01" as RoomCode }),
+      );
+      act(() => result.current.leave());
+      await advance(60_000);
+
+      expect(MockWebSocket.instances).toHaveLength(0);
+      expect(result.current.status).toBe("closed");
+    });
+
+    it("keeps the seat when the page goes away or the connection drops", async () => {
+      const { unmount } = await renderRoom();
+      const first = latestSocket();
+      emit("open");
+      emit("message", snapshotMessage());
+      emit("close", { code: 1006 });
+      await advance(2_000);
+      const second = latestSocket();
+      expect(second).not.toBe(first);
+      emit("open");
+      window.dispatchEvent(new Event("pagehide"));
+      unmount();
+
+      expect([...first.sentMessages, ...second.sentMessages]).toEqual([]);
+    });
+  });
+
   describe("canvas_state", () => {
     function canvasMessage(roundNumber: number, strokes: DrawStroke[]) {
       return {

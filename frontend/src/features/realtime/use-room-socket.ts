@@ -55,6 +55,8 @@ type RoomSocketState = {
 type RoomSocketResult = RoomSocketState & {
   /** Whether trying again by hand can succeed after a failure. */
   canReconnect: boolean;
+  /** Gives up the seat at once. Only for a player who chose to leave. */
+  leave: () => void;
   /** Starts a fresh connection. Does nothing while one is open or pending. */
   reconnect: () => void;
   sendChatMessage: (message: string) => boolean;
@@ -171,6 +173,7 @@ export function useRoomSocket({
   principalId,
 }: UseRoomSocketOptions): RoomSocketResult {
   const socketRef = useRef<WebSocket | null>(null);
+  const leaveRef = useRef<(() => void) | null>(null);
   const reconnectRef = useRef<(() => void) | null>(null);
   const nextMessageIdRef = useRef(1);
   const ticketEndpoint = useMemo(
@@ -189,12 +192,7 @@ export function useRoomSocket({
       return false;
     }
 
-    socket.send(
-      JSON.stringify({
-        type: "chat_message",
-        data: trimmedMessage,
-      }),
-    );
+    socket.send(createChatMessage(trimmedMessage));
 
     return true;
   }, []);
@@ -207,6 +205,7 @@ export function useRoomSocket({
     socket.send(createDrawStrokeMessage(stroke));
     return true;
   }, []);
+  const leave = useCallback(() => leaveRef.current?.(), []);
   const reconnect = useCallback(() => reconnectRef.current?.(), []);
   const [state, setState] = useState(initialRoomSocketState);
   const [strokeStore] = useState(createStrokeStore);
@@ -260,7 +259,7 @@ export function useRoomSocket({
       } catch (error) {
         connectionInProgress = false;
 
-        if (abortController.signal.aborted) {
+        if (abortController.signal.aborted || stopped) {
           return;
         }
 
@@ -277,7 +276,7 @@ export function useRoomSocket({
         return;
       }
 
-      if (abortController.signal.aborted) {
+      if (abortController.signal.aborted || stopped) {
         connectionInProgress = false;
         return;
       }
@@ -595,6 +594,24 @@ export function useRoomSocket({
       void connect(0);
     };
 
+    leaveRef.current = () => {
+      if (socketRef.current?.readyState === WebSocket.OPEN) {
+        socketRef.current.send(createChatMessage("/quit"));
+      }
+
+      // Dropping the socket also ignores its close code, which is no error.
+      stopped = true;
+      clearRetryTimer();
+      dropSocket();
+      setState((currentState) => ({
+        ...currentState,
+        errorMessage: undefined,
+        failureReason: null,
+        retryAttempt: 0,
+        status: "closed",
+      }));
+    };
+
     window.addEventListener("offline", handleOffline);
     window.addEventListener("online", handleOnline);
     void connect(0);
@@ -604,6 +621,7 @@ export function useRoomSocket({
       abortController.abort();
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener("online", handleOnline);
+      leaveRef.current = null;
       reconnectRef.current = null;
       clearRetryTimer();
       clearSnapshotTimer();
@@ -618,11 +636,19 @@ export function useRoomSocket({
     canReconnect:
       state.failureReason !== null &&
       RECONNECTABLE_FAILURES.has(state.failureReason),
+    leave,
     reconnect,
     sendChatMessage,
     sendDrawStroke,
     strokeStore,
   };
+}
+
+function createChatMessage(message: string): string {
+  return JSON.stringify({
+    type: "chat_message",
+    data: message,
+  });
 }
 
 export function createDrawStrokeMessage(stroke: DrawStroke): string {
