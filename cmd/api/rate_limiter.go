@@ -184,6 +184,27 @@ func addressKey(address netip.Addr) string {
 	return address.String()
 }
 
+// passwordAttemptKey identifies an account in the password limiter. Hashing
+// keeps the key small, whatever a client sends.
+func passwordAttemptKey(purpose, account string) string {
+	hash := sha256.Sum256([]byte(purpose + ":" + account))
+	return string(hash[:])
+}
+
+// allowPasswordAttempt counts an attempt before the password is checked, so
+// that simultaneous guesses count too. Reset the key after a correct password.
+// Attempts count whether or not the account exists.
+func (app *application) allowPasswordAttempt(w http.ResponseWriter, r *http.Request, key string) bool {
+	if !app.config.limiter.enabled {
+		return true
+	}
+	allowed, retryAfter := app.passwordLimiter.allow(key)
+	if !allowed {
+		app.rateLimitedResponse(w, r, retryAfter)
+	}
+	return allowed
+}
+
 func retryAfterSeconds(retryAfter time.Duration) int {
 	seconds := int(math.Ceil(retryAfter.Seconds()))
 	if seconds < 1 {

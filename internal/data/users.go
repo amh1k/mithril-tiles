@@ -30,6 +30,8 @@ var (
 const (
 	UserRoleNormal = "normal"
 	UserRoleAdmin  = "admin"
+
+	AccountStatusActive = "active"
 )
 
 type User struct {
@@ -50,8 +52,22 @@ type Password struct {
 	Hash      []byte
 }
 
+const passwordHashCost = 12
+
+// unknownAccountPassword is the hash of a discarded random value. Comparing
+// with it takes as long as checking the password of a real account.
+var unknownAccountPassword = Password{
+	Hash: []byte("$2a$12$0mE7zdMv5tI.fnMEMnDygu6F4hN.NnaQTfvS/6/t2u.ArpLGAvVLC"),
+}
+
+// MatchesUnknownAccount does the work of a password check for an account that
+// does not exist, so that response times do not reveal which accounts do.
+func MatchesUnknownAccount(plaintextPassword string) {
+	unknownAccountPassword.Matches(plaintextPassword)
+}
+
 func (p *Password) Set(plaintextpassword string) error {
-	hash, err := bcrypt.GenerateFromPassword([]byte(plaintextpassword), 12)
+	hash, err := bcrypt.GenerateFromPassword([]byte(plaintextpassword), passwordHashCost)
 	if err != nil {
 		return err
 	}

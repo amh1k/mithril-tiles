@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -61,6 +62,42 @@ func (m TokenModel) New(userID uuid.UUID, ttl time.Duration, scope string) (*Tok
 	return token, err
 }
 
+// NewForLogin signs the user in after their password was checked. It returns
+// ErrRecordNotFound if the password or the account status changed since then,
+// so that a login cannot outlive a simultaneous password change.
+func (m TokenModel) NewForLogin(user *User, ttl time.Duration) (*Token, error) {
+	token, err := generateToken(ttl, ScopeAuthentication)
+	if err != nil {
+		return nil, err
+	}
+	token.UserID = &user.ID
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err = pgx.BeginFunc(ctx, m.DB, func(tx pgx.Tx) error {
+		var id uuid.UUID
+		err := tx.QueryRow(
+			ctx,
+			`SELECT id FROM users
+			WHERE id = $1 AND password = $2 AND account_status = $3
+			FOR SHARE`,
+			user.ID,
+			user.Password.Hash,
+			AccountStatusActive,
+		).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrRecordNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return insertToken(ctx, tx, token)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return token, nil
+}
+
 func (m TokenModel) NewForGuest(guestSessionID uuid.UUID, ttl time.Duration) (*Token, error) {
 	token, err := generateToken(ttl, ScopeGuest)
 	if err != nil {
@@ -85,15 +122,5 @@ func insertToken(ctx context.Context, tx pgx.Tx, token *Token) error {
 	VALUES ($1, $2, $3, $4, $5)`
 	args := []any{token.Hash, token.UserID, token.GuestSessionID, token.Expiry, token.Scope}
 	_, err := tx.Exec(ctx, query, args...)
-	return err
-}
-
-func (m TokenModel) DeleteAllForUser(scope string, userID uuid.UUID) error {
-	query := `
-	DELETE FROM tokens
-	WHERE scope = $1 AND user_id = $2`
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_, err := m.DB.Exec(ctx, query, scope, userID)
 	return err
 }

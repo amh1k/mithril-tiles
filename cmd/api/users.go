@@ -92,14 +92,24 @@ func (app *application) loginUserHandler(w http.ResponseWriter, r *http.Request)
 		return
 
 	}
-	user, err := app.models.Users.GetByEmail(strings.TrimSpace(input.Email))
-	if err != nil {
-		switch {
-		case errors.Is(err, data.ErrRecordNotFound):
-			app.invalidCredentialsResponse(w, r)
-		default:
+	email := strings.TrimSpace(input.Email)
+	attemptKey := passwordAttemptKey("login", data.NormalizeEmail(email))
+	if !app.allowPasswordAttempt(w, r, attemptKey) {
+		return
+	}
+
+	var user *data.User
+	// PostgreSQL refuses NUL characters, and no account has control characters.
+	if validator.SingleLine(email) {
+		user, err = app.models.Users.GetByEmail(email)
+		if err != nil && !errors.Is(err, data.ErrRecordNotFound) {
 			app.serverErrorResponse(w, r, err)
+			return
 		}
+	}
+	if user == nil {
+		data.MatchesUnknownAccount(input.Password)
+		app.invalidCredentialsResponse(w, r)
 		return
 	}
 	match, err := user.Password.Matches(input.Password)
@@ -111,9 +121,20 @@ func (app *application) loginUserHandler(w http.ResponseWriter, r *http.Request)
 		app.invalidCredentialsResponse(w, r)
 		return
 	}
-	token, err := app.models.Tokens.New(user.ID, sessionTTL, data.ScopeAuthentication)
+	app.passwordLimiter.reset(attemptKey)
+	// Only someone who knows the password may learn the status.
+	if user.AccountStatus != data.AccountStatusActive {
+		app.errorResponse(w, r, http.StatusForbidden, "this account is not active")
+		return
+	}
+	token, err := app.models.Tokens.NewForLogin(user, sessionTTL)
 	if err != nil {
-		app.serverErrorResponse(w, r, err)
+		switch {
+		case errors.Is(err, data.ErrRecordNotFound):
+			app.invalidCredentialsResponse(w, r)
+		default:
+			app.serverErrorResponse(w, r, err)
+		}
 		return
 	}
 	err = app.writeJSON(w, http.StatusCreated, envelope{

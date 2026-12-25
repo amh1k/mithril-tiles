@@ -3,9 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"mithrilTiles.abdulmoiz.net/internal/data"
 )
@@ -130,4 +134,68 @@ func TestSignUpIsAtomic(t *testing.T) {
 	if stored != 0 {
 		t.Fatalf("%d identities were kept without a token", stored)
 	}
+}
+
+func TestLogin(t *testing.T) {
+	app, server := NewTestApplicationE2E(t)
+	const login = "/v1/users/login"
+	call(t, server.URL, http.MethodPost, "/v1/users/register", "", registration("alice", "alice@example.com"), http.StatusCreated)
+
+	t.Run("unknown account costs a password check", func(t *testing.T) {
+		var password data.Password
+		if err := password.Set(testPassword); err != nil {
+			t.Fatal(err)
+		}
+		check := time.Hour
+		for range 3 {
+			start := time.Now()
+			password.Matches("wrong password")
+			check = min(check, time.Since(start))
+		}
+		start := time.Now()
+		call(t, server.URL, http.MethodPost, login, "", credentials("nobody@example.com", "wrong password"), http.StatusUnauthorized)
+		if elapsed := time.Since(start); elapsed < check/2 {
+			t.Fatalf("answered in %s, a password check takes %s", elapsed, check)
+		}
+	})
+
+	t.Run("control characters", func(t *testing.T) {
+		call(t, server.URL, http.MethodPost, login, "", credentials("al\x00ice@example.com", testPassword), http.StatusUnauthorized)
+	})
+
+	t.Run("inactive account", func(t *testing.T) {
+		execSQL(t, app, `UPDATE users SET account_status = 'suspended'`)
+		defer execSQL(t, app, `UPDATE users SET account_status = 'active'`)
+		call(t, server.URL, http.MethodPost, login, "", credentials("alice@example.com", "wrong password"), http.StatusUnauthorized)
+		call(t, server.URL, http.MethodPost, login, "", credentials("alice@example.com", testPassword), http.StatusForbidden)
+	})
+
+	t.Run("password changed during login", func(t *testing.T) {
+		user, err := app.models.Users.GetByEmail("alice@example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		user.Password.Hash = []byte("an older hash")
+		if _, err := app.models.Tokens.NewForLogin(user, time.Hour); !errors.Is(err, data.ErrRecordNotFound) {
+			t.Fatalf("expected no token, got %v", err)
+		}
+	})
+
+	t.Run("attempts are limited per account", func(t *testing.T) {
+		app.config.limiter.enabled = true
+		app.requestLimiter = newClientRateLimiter(1000, 1000)
+		app.passwordLimiter = newClientRateLimiter(0.0001, 2)
+		limited := httptest.NewServer(app.routes())
+		defer limited.Close()
+
+		// A correct password clears earlier failures.
+		call(t, limited.URL, http.MethodPost, login, "", credentials("alice@example.com", "wrong password"), http.StatusUnauthorized)
+		call(t, limited.URL, http.MethodPost, login, "", credentials("alice@example.com", testPassword), http.StatusCreated)
+
+		for _, email := range []string{"alice@example.com", "nobody@example.com"} {
+			call(t, limited.URL, http.MethodPost, login, "", credentials(email, "wrong password"), http.StatusUnauthorized)
+			call(t, limited.URL, http.MethodPost, login, "", credentials(strings.ToUpper(email), "wrong password"), http.StatusUnauthorized)
+			call(t, limited.URL, http.MethodPost, login, "", credentials(email, testPassword), http.StatusTooManyRequests)
+		}
+	})
 }
