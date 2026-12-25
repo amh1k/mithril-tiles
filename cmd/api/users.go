@@ -147,8 +147,16 @@ func (app *application) loginUserHandler(w http.ResponseWriter, r *http.Request)
 }
 
 func (app *application) deleteUserHandler(w http.ResponseWriter, r *http.Request) {
-	id := app.contextGetPrincipal(r).ID()
-	err := app.models.Users.Delete(id)
+	var input struct {
+		CurrentPassword string `json:"current_password"`
+	}
+	err := app.readJSON(w, r, &input)
+	// Without a body, the check below says what is missing.
+	if err != nil && !errors.Is(err, errEmptyBody) {
+		app.badRequestResponse(w, r, err)
+		return
+	}
+	user, err := app.models.Users.Get(app.contextGetPrincipal(r).ID())
 	if err != nil {
 		switch {
 		case errors.Is(err, data.ErrRecordNotFound):
@@ -158,11 +166,24 @@ func (app *application) deleteUserHandler(w http.ResponseWriter, r *http.Request
 		}
 		return
 	}
+	if !app.checkCurrentPassword(w, r, user, input.CurrentPassword) {
+		return
+	}
+
+	err = app.models.Users.Delete(user.ID, &user.Password)
+	if err != nil {
+		switch {
+		case errors.Is(err, data.ErrEditConflict):
+			app.accountChangedResponse(w, r)
+		default:
+			app.serverErrorResponse(w, r, err)
+		}
+		return
+	}
 	err = app.writeJSON(w, http.StatusOK, envelope{"message": "user successfully deleted"}, nil)
 	if err != nil {
 		app.serverErrorResponse(w, r, err)
 	}
-
 }
 
 func (app *application) updateUserHandler(w http.ResponseWriter, r *http.Request) {

@@ -31,7 +31,11 @@ const (
 	UserRoleNormal = "normal"
 	UserRoleAdmin  = "admin"
 
-	AccountStatusActive = "active"
+	AccountStatusActive  = "active"
+	AccountStatusDeleted = "deleted"
+
+	// DeletedDisplayName replaces the name of a deleted account everywhere.
+	DeletedDisplayName = "Deleted player"
 )
 
 type User struct {
@@ -303,22 +307,48 @@ func insertUser(ctx context.Context, tx pgx.Tx, user *User) error {
 	return mapUserError(err)
 }
 
-func (m UserModel) Delete(id uuid.UUID) error {
-	query := `
-	DELETE FROM users
-	WHERE id = $1`
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+// Delete removes everything that identifies the user. The row itself stays,
+// because game history refers to it. The email and handle become free again. It
+// returns ErrEditConflict if the password is no longer the one that was checked.
+func (m UserModel) Delete(id uuid.UUID, checkedPassword *Password) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	res, err := m.DB.Exec(ctx, query, id)
-	if err != nil {
+	return pgx.BeginFunc(ctx, m.DB, func(tx pgx.Tx) error {
+		// '!' is not a bcrypt hash, so no password matches it.
+		result, err := tx.Exec(
+			ctx,
+			`UPDATE users
+			SET account_status = $3,
+				display_name = $4,
+				handle = NULL,
+				email = NULL,
+				avatar_url = NULL,
+				password = '!',
+				role = 'normal',
+				updated_at = now()
+			WHERE id = $1 AND password = $2 AND account_status = 'active'`,
+			id,
+			checkedPassword.Hash,
+			AccountStatusDeleted,
+			DeletedDisplayName,
+		)
+		if err != nil {
+			return err
+		}
+		if result.RowsAffected() == 0 {
+			return ErrEditConflict
+		}
+		if err := revokeUserAccess(ctx, tx, id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(
+			ctx,
+			`UPDATE game_participants SET display_name_snapshot = $2 WHERE user_id = $1`,
+			id,
+			DeletedDisplayName,
+		)
 		return err
-	}
-	rowsAffected := res.RowsAffected()
-	if rowsAffected == 0 {
-		return ErrRecordNotFound
-	}
-	return nil
-
+	})
 }
 
 // GetByEmail finds an account by its email in any letter case. Older databases

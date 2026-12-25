@@ -172,7 +172,7 @@ func TestUserLifecycle(t *testing.T) {
 		http.MethodDelete,
 		"/v1/users/delete",
 		token,
-		nil,
+		map[string]string{"current_password": registration["password"]},
 	)
 	defer remove.Body.Close()
 	if remove.StatusCode != http.StatusOK {

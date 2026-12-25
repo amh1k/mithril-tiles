@@ -283,3 +283,56 @@ func TestUpdateAccount(t *testing.T) {
 		call(t, server.URL, http.MethodPost, "/v1/users/login", "", credentials("new@example.com", "another password"), http.StatusCreated)
 	})
 }
+
+func TestDeleteAccount(t *testing.T) {
+	app, server := NewTestApplicationE2E(t)
+	ctx := context.Background()
+	const remove = "/v1/users/delete"
+	wordPack, words := insertWordPack(t, app, "deletion-pack", true, "castle")
+
+	// The second round reuses the email and handle, with a played game.
+	for _, played := range []bool{false, true} {
+		created := call(t, server.URL, http.MethodPost, "/v1/users/register", "", registration("alice", "alice@example.com"), http.StatusCreated)
+		token := created.Token.Plaintext
+		user, err := app.models.Users.Get(created.User.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if played {
+			insertPlayedGame(t, app, wordPack.ID, words[0].ID, data.NewUserPrincipal(user))
+		}
+		if _, err := app.models.WebSocketTickets.Issue(ctx, data.NewUserPrincipal(user), "ROOM1", time.Minute); err != nil {
+			t.Fatal(err)
+		}
+
+		call(t, server.URL, http.MethodDelete, remove, token, nil, http.StatusUnprocessableEntity)
+		call(t, server.URL, http.MethodDelete, remove, token, map[string]string{"current_password": "wrong password"}, http.StatusUnprocessableEntity)
+		call(t, server.URL, http.MethodDelete, remove, token, map[string]string{"current_password": testPassword}, http.StatusOK)
+
+		call(t, server.URL, http.MethodGet, "/v1/session", token, nil, http.StatusUnauthorized)
+		call(t, server.URL, http.MethodPost, "/v1/users/login", "", credentials("alice@example.com", testPassword), http.StatusUnauthorized)
+
+		deleted, err := app.models.Users.Get(user.ID)
+		if err != nil {
+			t.Fatalf("read the deleted account: %v", err)
+		}
+		if deleted.AccountStatus != data.AccountStatusDeleted || deleted.Email != "" || deleted.Handle != "" ||
+			deleted.AvatarURL != "" || deleted.DisplayName != data.DeletedDisplayName {
+			t.Fatalf("personal data left: %+v", deleted)
+		}
+		var left int
+		err = app.models.Users.DB.QueryRow(ctx, `
+			SELECT (SELECT count(*) FROM tokens WHERE user_id = $1)
+				+ (SELECT count(*) FROM websocket_tickets WHERE user_id = $1)
+				+ (SELECT count(*) FROM game_participants
+					WHERE user_id = $1 AND display_name_snapshot <> $2)`,
+			user.ID, data.DeletedDisplayName,
+		).Scan(&left)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if left != 0 {
+			t.Fatalf("%d rows still give access or show the name", left)
+		}
+	}
+}
