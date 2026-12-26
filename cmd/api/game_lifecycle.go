@@ -34,23 +34,26 @@ func (s *gameLifecycleService) StartGame(
 	ctx context.Context,
 	request realtime.GamePersistenceRequest,
 ) (*realtime.GamePersistenceResult, error) {
+	if request.GameID == uuid.Nil {
+		return nil, nonRetryableError("game ID is required")
+	}
 	if request.RoomCode == "" {
-		return nil, fmt.Errorf("room code is required")
+		return nil, nonRetryableError("room code is required")
 	}
 	if request.WordPackID == uuid.Nil {
-		return nil, fmt.Errorf("word pack is required")
+		return nil, nonRetryableError("word pack is required")
 	}
 	if request.Host.ID() == uuid.Nil {
-		return nil, fmt.Errorf("host is required")
+		return nil, nonRetryableError("host is required")
 	}
 	if request.Drawer.ID() == uuid.Nil {
-		return nil, fmt.Errorf("drawer is required")
+		return nil, nonRetryableError("drawer is required")
 	}
 	if len(request.Participants) < 2 {
-		return nil, fmt.Errorf("at least two participants are required")
+		return nil, nonRetryableError("at least two participants are required")
 	}
 	if request.DurationSeconds <= 0 {
-		return nil, fmt.Errorf("round duration must be positive")
+		return nil, nonRetryableError("round duration must be positive")
 	}
 	if len(request.SettingsSnapshot) == 0 {
 		request.SettingsSnapshot = json.RawMessage(`{}`)
@@ -89,10 +92,16 @@ func (s *gameLifecycleService) StartGame(
 		}
 	}
 
+	// An earlier attempt may have been saved although its reply was lost. No
+	// player has seen it, and the players may have changed since, so start afresh.
+	if err := s.models.Games.DeleteStartedWithTx(ctx, tx, request.GameID, request.RoomCode); err != nil {
+		return nil, fmt.Errorf("replace unseen game: %w", err)
+	}
+
 	startedAt := time.Now()
 	hostParticipantID := uuid.New()
 	game := &data.Game{
-		ID:                uuid.New(),
+		ID:                request.GameID,
 		RoomCode:          request.RoomCode,
 		HostParticipantID: hostParticipantID,
 		WordPackID:        request.WordPackID,
@@ -106,7 +115,12 @@ func (s *gameLifecycleService) StartGame(
 		// The settings are the only free-form value of a game.
 		return nil, fmt.Errorf("%w: %w", realtime.ErrInvalidSettings, err)
 	}
+	if pgErr != nil && pgErr.ConstraintName == "games_one_active_per_room_key" {
+		return nil, fmt.Errorf("%w: %w", realtime.ErrRoomCodeUsed, err)
+	}
 	if err != nil {
+		// Not final, even if the ID exists: a slow earlier attempt may just have
+		// been committed, and the next attempt replaces it.
 		return nil, fmt.Errorf("insert game: %w", err)
 	}
 
@@ -139,16 +153,16 @@ func (s *gameLifecycleService) StartGame(
 			principal,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("insert game participant: %w", err)
+			return nil, classifyPersistenceError("insert game participant", err)
 		}
 		participants = append(participants, participant)
 	}
 
 	if !hostFound {
-		return nil, fmt.Errorf("host is not present in participants")
+		return nil, nonRetryableError("host is not present in participants")
 	}
 	if drawerParticipantID == uuid.Nil {
-		return nil, fmt.Errorf("drawer is not present in participants")
+		return nil, nonRetryableError("drawer is not present in participants")
 	}
 
 	gameRound := &data.GameRound{
@@ -163,7 +177,7 @@ func (s *gameLifecycleService) StartGame(
 	}
 	gameRound, err = s.models.GameRounds.InsertWithTx(ctx, tx, gameRound)
 	if err != nil {
-		return nil, fmt.Errorf("insert first game round: %w", err)
+		return nil, classifyPersistenceError("insert first game round", err)
 	}
 
 	if err = tx.Commit(ctx); err != nil {
@@ -544,6 +558,9 @@ func (s *gameLifecycleService) AbandonGame(
 	defer tx.Rollback(ctx)
 
 	game, err := s.lockGame(ctx, tx, request.GameID, request.RoomCode)
+	if errors.Is(err, data.ErrRecordNotFound) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -573,7 +590,7 @@ func (s *gameLifecycleService) lockGame(
 	game, err := s.models.Games.GetByIDForUpdate(ctx, tx, gameID)
 	if err != nil {
 		if errors.Is(err, data.ErrRecordNotFound) {
-			return nil, nonRetryableError("game %s was not found", gameID)
+			return nil, fmt.Errorf("%w: game %s: %w", realtime.ErrSaveNotRetryable, gameID, err)
 		}
 		return nil, classifyPersistenceError("get game for update", err)
 	}

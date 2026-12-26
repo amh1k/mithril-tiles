@@ -140,7 +140,7 @@ func (app *application) handleStartGame(w http.ResponseWriter, r *http.Request) 
 		app.badRequestResponse(w, r, errors.New("settings_snapshot must be a JSON object"))
 		return
 	}
-	if !app.ensureRoomCodeUnused(w, r, roomCode) {
+	if !app.ensureRoomCodePlayable(w, r, roomCode) {
 		return
 	}
 
@@ -206,33 +206,7 @@ func (app *application) ensureRoomCodePlayable(
 			w,
 			r,
 			http.StatusConflict,
-			"this room code has already been used; choose a new room",
-		)
-		return false
-	}
-
-	return true
-}
-
-func (app *application) ensureRoomCodeUnused(
-	w http.ResponseWriter,
-	r *http.Request,
-	roomCode string,
-) bool {
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-	defer cancel()
-
-	hasGame, err := app.models.Games.HasAnyForRoom(ctx, roomCode)
-	if err != nil {
-		app.roomErrorResponse(w, r, fmt.Errorf("check room code availability: %w", err))
-		return false
-	}
-	if hasGame {
-		app.errorResponse(
-			w,
-			r,
-			http.StatusConflict,
-			"this room code has already been used; choose a new room",
+			realtime.ErrRoomCodeUsed.Error(),
 		)
 		return false
 	}

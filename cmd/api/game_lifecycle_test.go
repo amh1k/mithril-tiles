@@ -64,6 +64,7 @@ func TestStartGameTransaction(t *testing.T) {
 
 	service := newGameLifecycleService(app.models)
 	result, err := service.StartGame(context.Background(), realtime.GamePersistenceRequest{
+		GameID:           uuid.New(),
 		RoomCode:         "atomic-success",
 		WordPackID:       wordPack.ID,
 		SettingsSnapshot: json.RawMessage(`{"mode":"test"}`),
@@ -101,6 +102,7 @@ func TestStartGameTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = service.StartGame(context.Background(), realtime.GamePersistenceRequest{
+		GameID:          uuid.New(),
 		RoomCode:        "atomic-rollback",
 		WordPackID:      emptyPack.ID,
 		Host:            *host,
@@ -167,6 +169,7 @@ func TestEndGameIsIdempotent(t *testing.T) {
 
 	service := newGameLifecycleService(app.models)
 	started, err := service.StartGame(context.Background(), realtime.GamePersistenceRequest{
+		GameID:           uuid.New(),
 		RoomCode:         "idempotent-end",
 		WordPackID:       wordPack.ID,
 		SettingsSnapshot: json.RawMessage(`{"mode":"test"}`),
