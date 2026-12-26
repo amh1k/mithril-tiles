@@ -45,6 +45,7 @@ func (r *Room) handleStartGame(command gameStartCommand) {
 
 	r.gameState = GameStateStarting
 	request := GamePersistenceRequest{
+		GameID:           r.newGameID,
 		RoomCode:         r.roomCode,
 		WordPackID:       command.request.WordPackID,
 		SettingsSnapshot: command.request.SettingsSnapshot,
@@ -68,7 +69,14 @@ func (r *Room) handleStartGame(command gameStartCommand) {
 		// The save belongs to the room: the host closing the page must not undo it.
 		ctx, cancel := context.WithTimeout(r.ctx, r.settings.StartTimeout)
 		defer cancel()
-		result, err := r.gameLifecycle.StartGame(ctx, request)
+		// Without a reply the game may be saved nevertheless. The next start then
+		// replaces it, and a room that closes instead abandons it.
+		r.savedGameID.Store(&request.GameID)
+		var result *GamePersistenceResult
+		err := r.persistWithin(ctx, "game start", func(ctx context.Context) (err error) {
+			result, err = r.gameLifecycle.StartGame(ctx, request)
+			return err
+		})
 		if err != nil {
 			slog.Warn("game start failed", "room_code", r.roomCode, "error", err)
 			r.mu.Lock()
@@ -82,7 +90,6 @@ func (r *Room) handleStartGame(command gameStartCommand) {
 			command.result <- GameStartResult{Err: err}
 			return
 		}
-		r.savedGameID.Store(&result.Game.ID)
 		if r.ctx.Err() != nil {
 			command.result <- GameStartResult{Err: ErrRoomClosed}
 			ctx, cancel := context.WithTimeout(context.Background(), r.settings.StartTimeout)
@@ -512,9 +519,9 @@ func (r *Room) abandonGame(reason string, from GameState) {
 	r.retire()
 }
 
-// abandonSavedGame closes the saved game of a room that stopped before its game
-// did. It takes no lock and works on a closed room. Finished games are not
-// affected.
+// abandonSavedGame closes the game of a room that stopped before its game did, if
+// it was saved. It takes no lock and works on a closed room. Finished games are
+// not affected.
 func (r *Room) abandonSavedGame(ctx context.Context) {
 	gameID := r.savedGameID.Load()
 	if gameID == nil {
@@ -555,14 +562,19 @@ func (r *Room) persistEndGame(request GameEndRequest) (*GameEndResult, error) {
 // persistWithRetry repeats only the save, so callers must settle room state
 // before calling it. Every save it runs has to be idempotent.
 func (r *Room) persistWithRetry(step string, save func(context.Context) error) error {
+	return r.persistWithin(r.ctx, step, save)
+}
+
+// persistWithin is persistWithRetry for a ctx, derived from r.ctx, that may end
+// before the attempts do.
+func (r *Room) persistWithin(ctx context.Context, step string, save func(context.Context) error) error {
 	policy := r.settings.SaveRetry.normalized()
-	var lastErr error
-	for attempt := 1; attempt <= policy.MaxAttempts; attempt++ {
+	for attempt := 1; ; attempt++ {
 		if r.ctx.Err() != nil {
 			return ErrRoomClosed
 		}
-		ctx, cancel := context.WithTimeout(r.ctx, policy.AttemptTimeout)
-		err := save(ctx)
+		attemptCtx, cancel := context.WithTimeout(ctx, policy.AttemptTimeout)
+		err := save(attemptCtx)
 		cancel()
 		if err == nil {
 			if attempt > 1 {
@@ -574,8 +586,7 @@ func (r *Room) persistWithRetry(step string, save func(context.Context) error) e
 			return ErrRoomClosed
 		}
 
-		lastErr = err
-		retryable := !errors.Is(err, ErrSaveNotRetryable)
+		retryable := isRetryable(err)
 		slog.Warn(
 			"save attempt failed",
 			"room_code", r.roomCode,
@@ -588,11 +599,24 @@ func (r *Room) persistWithRetry(step string, save func(context.Context) error) e
 		if !retryable {
 			return err
 		}
-		if attempt < policy.MaxAttempts && !r.sleep(policy.backoffAfter(attempt)) {
-			return ErrRoomClosed
+		if attempt == policy.MaxAttempts || !sleepWithin(ctx, policy.backoffAfter(attempt)) {
+			if r.ctx.Err() != nil {
+				return ErrRoomClosed
+			}
+			return fmt.Errorf("%w after %d attempts: %w", ErrSaveRetriesExhausted, attempt, err)
 		}
 	}
-	return fmt.Errorf("%w after %d attempts: %w", ErrSaveRetriesExhausted, policy.MaxAttempts, lastErr)
+}
+
+// isRetryable reports whether a failed save might succeed, or turn out to have
+// succeeded, when it is repeated.
+func isRetryable(err error) bool {
+	for _, refusal := range []error{ErrSaveNotRetryable, ErrWordPackUnavailable, ErrInvalidSettings, ErrRoomCodeUsed} {
+		if errors.Is(err, refusal) {
+			return false
+		}
+	}
+	return true
 }
 
 // announce posts a system message from outside the room loop.
@@ -611,6 +635,18 @@ func (r *Room) sleep(duration time.Duration) bool {
 	case <-timer.C:
 		return true
 	case <-r.done:
+		return false
+	}
+}
+
+// sleepWithin waits for the duration and reports false if ctx ended meanwhile.
+func sleepWithin(ctx context.Context, duration time.Duration) bool {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return ctx.Err() == nil
+	case <-ctx.Done():
 		return false
 	}
 }

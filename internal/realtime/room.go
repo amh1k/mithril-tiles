@@ -169,7 +169,8 @@ type Room struct {
 	roomCode       string
 	currentDrawer  *Player
 	currentRoundNo int
-	gameID         uuid.UUID
+	gameID         uuid.UUID // set once the game has started
+	newGameID      uuid.UUID // the same ID, chosen before the game is saved
 	wordPackID     uuid.UUID
 	gameState      GameState
 	RoundState     RoundState
@@ -190,7 +191,7 @@ type Room struct {
 	connections    atomic.Int32
 	savingStart    atomic.Pointer[chan struct{}] // closed once a new game is saved or refused
 	closedEmpty    atomic.Bool                   // closed by emptyTimer, so the code can be used again
-	savedGameID    atomic.Pointer[uuid.UUID]     // readable without mu, see abandonSavedGame
+	savedGameID    atomic.Pointer[uuid.UUID]     // set before the first save; readable without mu, see abandonSavedGame
 	seatChanged    chan struct{}                 // wakes waitForNextRound
 
 	//drawing
@@ -282,6 +283,7 @@ func buildRoom(
 		hiddenMessages:  make(map[principalScoreKey]int),
 		startTime:       time.Now(),
 		roomCode:        roomCode,
+		newGameID:       uuid.New(),
 		gameState:       GameStateIdle,
 		RoundState:      RoundStateIdle,
 		correctGuesses:  0,
