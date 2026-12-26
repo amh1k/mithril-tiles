@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -204,4 +205,51 @@ func TestSlowStartIsAnswered(t *testing.T) {
 	}
 	fixture.expect(t, http.StatusGatewayTimeout, "POST", "/v1/rooms/SLOWROOM/start", fixture.host,
 		fmt.Sprintf(`{"word_pack_id":%q}`, uuid.New()))
+}
+
+// deafLifecycle saves new games, but loses the reply while deaf is set.
+type deafLifecycle struct {
+	realtime.GameLifecycle
+	deaf atomic.Bool
+}
+
+func (l *deafLifecycle) StartGame(ctx context.Context, request realtime.GamePersistenceRequest) (*realtime.GamePersistenceResult, error) {
+	result, err := l.GameLifecycle.StartGame(ctx, request)
+	if err == nil && l.deaf.Load() {
+		return nil, context.DeadlineExceeded
+	}
+	return result, err
+}
+
+func TestHostCanStartAgainAfterALostReply(t *testing.T) {
+	app, server := NewTestApplicationE2E(t)
+	lifecycle := &deafLifecycle{GameLifecycle: newGameLifecycleService(app.models)}
+	lifecycle.deaf.Store(true)
+	app.roomManager = realtime.NewRoomManager(lifecycle)
+	app.roomManager.SetRoomSettings(realtime.RoomSettings{SaveRetry: realtime.RetryPolicy{
+		MaxAttempts: 2, InitialBackoff: time.Millisecond, MaxBackoff: time.Millisecond,
+	}})
+	pack := &data.WordPack{Name: "Pack", Slug: "pack", IsActive: true}
+	if err := app.models.WordPacks.Insert(pack); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.models.Words.Insert(&data.Word{WordPackID: pack.ID, Text: "castle", Difficulty: "easy"}); err != nil {
+		t.Fatal(err)
+	}
+	fixture := &roomFixture{app: app, server: server}
+	for i := range 2 {
+		token, err := GetAuthenticatedGuest(server, i+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixture.join(t, "DEAFROOM", *token, fmt.Sprintf("player%d", i+1))
+		if i == 0 {
+			fixture.host = *token
+		}
+	}
+	const path = "/v1/rooms/DEAFROOM/start"
+	body := fmt.Sprintf(`{"word_pack_id":%q}`, pack.ID)
+	fixture.expect(t, http.StatusGatewayTimeout, "POST", path, fixture.host, body)
+	lifecycle.deaf.Store(false)
+	fixture.expect(t, http.StatusCreated, "POST", path, fixture.host, body)
 }

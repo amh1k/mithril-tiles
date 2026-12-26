@@ -58,6 +58,7 @@ func (app *application) roomErrorResponse(w http.ResponseWriter, r *http.Request
 			realtime.ErrGameStartInProgress,
 			realtime.ErrGameAlreadyStarted,
 			realtime.ErrRoomClosed,
+			realtime.ErrRoomCodeUsed,
 			realtime.ErrRoomFull,
 			realtime.ErrBotsLocked,
 			realtime.ErrBotAlreadyInRoom,
