@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -251,5 +255,41 @@ func TestHostCanStartAgainAfterALostReply(t *testing.T) {
 	body := fmt.Sprintf(`{"word_pack_id":%q}`, pack.ID)
 	fixture.expect(t, http.StatusGatewayTimeout, "POST", path, fixture.host, body)
 	lifecycle.deaf.Store(false)
-	fixture.expect(t, http.StatusCreated, "POST", path, fixture.host, body)
+	status, response := fixture.request(t, "POST", path, fixture.host, body)
+	if status != http.StatusCreated {
+		t.Fatalf("the second attempt got status %d: %s", status, response)
+	}
+	checkStartContract(t, response)
+}
+
+var (
+	updateContract = flag.Bool("update-contract", false, "write the start response to the contract directory")
+	anyID          = regexp.MustCompile(`"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"`)
+	anyTime        = regexp.MustCompile(`"\d{4}-\d\d-\d\dT[^"]*"`)
+)
+
+// checkStartContract compares the response with the file that the tests of the
+// website read. IDs and times change with every run, so all are made equal.
+func checkStartContract(t *testing.T, response string) {
+	t.Helper()
+	const path = "../../contract/start_game_response.json"
+	response = anyID.ReplaceAllString(response, `"c0000000-0000-4000-8000-000000000001"`)
+	response = anyTime.ReplaceAllString(response, `"2026-01-01T00:00:00Z"`)
+	var got bytes.Buffer
+	if err := json.Indent(&got, []byte(strings.TrimSpace(response)), "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	got.WriteByte('\n')
+	if *updateContract {
+		if err := os.WriteFile(path, got.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.String() != string(want) {
+		t.Fatalf("the response differs from %s; repeat with -update-contract if that is intended, and run the tests of the website\n%s", path, got.String())
+	}
 }

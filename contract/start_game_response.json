@@ -1,0 +1,45 @@
+{
+  "game": {
+    "id": "c0000000-0000-4000-8000-000000000001",
+    "room_code": "DEAFROOM",
+    "host_participant_id": "c0000000-0000-4000-8000-000000000001",
+    "word_pack_id": "c0000000-0000-4000-8000-000000000001",
+    "status": "started",
+    "settings_snapshot": {},
+    "started_at": "2026-01-01T00:00:00Z",
+    "ended_at": null,
+    "created_at": "2026-01-01T00:00:00Z"
+  },
+  "game_participants": [
+    {
+      "id": "c0000000-0000-4000-8000-000000000001",
+      "game_id": "c0000000-0000-4000-8000-000000000001",
+      "guest_session_id": "c0000000-0000-4000-8000-000000000001",
+      "display_name_snapshot": "player1",
+      "participant_type": "guest",
+      "is_host": true,
+      "joined_at": "2026-01-01T00:00:00Z",
+      "left_at": null
+    },
+    {
+      "id": "c0000000-0000-4000-8000-000000000001",
+      "game_id": "c0000000-0000-4000-8000-000000000001",
+      "guest_session_id": "c0000000-0000-4000-8000-000000000001",
+      "display_name_snapshot": "player2",
+      "participant_type": "guest",
+      "is_host": false,
+      "joined_at": "2026-01-01T00:00:00Z",
+      "left_at": null
+    }
+  ],
+  "round": {
+    "id": "c0000000-0000-4000-8000-000000000001",
+    "game_id": "c0000000-0000-4000-8000-000000000001",
+    "round_number": 1,
+    "drawer_participant_id": "c0000000-0000-4000-8000-000000000001",
+    "status": "started",
+    "duration_seconds": 60,
+    "started_at": "2026-01-01T00:00:00Z",
+    "ended_at": null
+  }
+}
