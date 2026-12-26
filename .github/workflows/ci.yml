@@ -35,6 +35,11 @@ jobs:
       - run: go build ./...
       - name: Unit tests with the race detector
         run: go test -race ./internal/...
+      # The step above plays 400 of these games with the race detector. This one
+      # plays many more without it. The seeds are the same in every run.
+      - name: Simulated games with a failing database
+        shell: bash # with pipefail, so that grep does not hide a failure
+        run: go test ./internal/realtime -run TestSimulatedGames -sim.games=5000 -timeout 10m -v | grep -v -e '--- PASS' -e '^=== '
       # Uses PostgreSQL in Docker (Testcontainers). No race detector here: it
       # makes password hashing, and so these tests, very slow.
       - name: API tests

@@ -375,6 +375,29 @@ npm audit --omit=dev --audit-level=high
 
 [GitHub Actions](.github/workflows/ci.yml) runs the same checks on every pull request. The two vulnerability scans are advisory. Database-backed integration tests require Docker. The repository contains focused coverage for data persistence, room lifecycle behavior, provider parsing, realtime events, frontend routes, stores, and room presentation.
 
+### Simulated games
+
+`TestSimulatedGames` plays random games with the real room code on [virtual time](https://pkg.go.dev/testing/synctest), so a game of several minutes takes about 50 ms of processor time. People join, draw, guess, give the word away, stop reading, lose their connection, and leave. Meanwhile saves are refused, take too long, lose their reply after committing, or fail for a while. After each game the test compares the room, what every player was told, and the database: nobody but the drawer learns the word, final scores are the sum of the saved rounds, no game is left open unless a save failed or arrived too late, and every room closes.
+
+```bash
+go test ./internal/realtime -run TestSimulatedGames -sim.games=10000 -v
+go test ./internal/realtime -run TestSimulatedGames -sim.seed=42 -count=20 -v   # repeat one game
+```
+
+CI plays 5,000 games on every pull request. In a run of 10,000 games, which covered 4,117 hours of play and 8,488 failed saves in 87 seconds on a laptop, all rules held. To check the test itself, 11 bugs were put into the room code one at a time, such as giving up a start after one lost reply, sending the word to late joiners, or forgetting saved games at shutdown. 400 games were enough to catch each of them.
+
+The seed fixes what people do and which saves fail. It does not fix the order in which goroutines run, so repeating a rare failure can take several attempts.
+
+### Message contract
+
+[`contract/`](contract) holds the messages of a whole recorded game, the response to starting one, and what the website sends. The Go tests and the website's tests read the same files, so a change on one side alone fails. After an intended change, write them again and run both test suites:
+
+```bash
+go test ./internal/realtime -run TestServerMessagesContract -update-contract
+go test ./cmd/api -run TestHostCanStartAgainAfterALostReply -update-contract
+(cd frontend && npx vitest run contract -u)
+```
+
 ## Project Stage
 
 Mithril Tiles already delivers its end-to-end multiplayer loop, from identity and room entry through realtime rounds and persisted final scores. Next steps are observability, browser-level end-to-end coverage, and continued bot-quality improvements.
@@ -394,6 +417,7 @@ internal/data/           PostgreSQL models and persistence
 internal/realtime/       rooms, game lifecycle, WebSockets, and bots
 internal/validator/      backend input validation
 migrations/              versioned database migrations
+contract/                recorded messages that both test suites check
 frontend/                Next.js product UI and BFF routes
 docs/                    architecture and game-flow diagrams
 ```
