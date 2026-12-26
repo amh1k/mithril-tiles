@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +54,7 @@ func newLifecycleFixture(t *testing.T) *lifecycleFixture {
 func (f *lifecycleFixture) startGame(t *testing.T, roomCode string) *data.Game {
 	t.Helper()
 	result, err := f.service.StartGame(context.Background(), realtime.GamePersistenceRequest{
+		GameID:          uuid.New(),
 		RoomCode:        roomCode,
 		WordPackID:      f.pack.ID,
 		Host:            f.host,
@@ -190,7 +193,7 @@ func TestGameLifecyclePersistence(t *testing.T) {
 			"TIEZERO1": {[]int{0, 0, 0, 0}, []int{1, 1, 1, 1}, []int{0, 0, 0, 0}},
 		} {
 			game, err := fixture.service.StartGame(ctx, realtime.GamePersistenceRequest{
-				RoomCode: roomCode, WordPackID: fixture.pack.ID, Host: players[0],
+				GameID: uuid.New(), RoomCode: roomCode, WordPackID: fixture.pack.ID, Host: players[0],
 				Participants: players, Drawer: players[0], DurationSeconds: 30,
 			})
 			if err != nil {
@@ -239,6 +242,75 @@ func TestGameLifecyclePersistence(t *testing.T) {
 		})
 		if !errors.Is(err, realtime.ErrSaveNotRetryable) {
 			t.Fatalf("expected non-retryable error, got %v", err)
+		}
+	})
+
+	t.Run("repeating a start replaces the game that nobody has seen", func(t *testing.T) {
+		request := realtime.GamePersistenceRequest{
+			GameID: uuid.New(), RoomCode: "AGAIN001", WordPackID: fixture.pack.ID, Host: fixture.host,
+			Participants: []data.Principal{fixture.host, fixture.other}, Drawer: fixture.other, DurationSeconds: 30,
+		}
+		if _, err := fixture.service.StartGame(ctx, request); err != nil {
+			t.Fatal(err)
+		}
+		// Meanwhile, somebody else took the seat of the drawer.
+		request.Participants, request.Drawer = []data.Principal{fixture.host, fixture.late}, fixture.late
+		// Two attempts at once may refuse each other, as if the first one was slow.
+		var saved atomic.Int32
+		var attempts sync.WaitGroup
+		for range 2 {
+			attempts.Go(func() {
+				result, err := fixture.service.StartGame(ctx, request)
+				if err == nil && result.Game.ID == request.GameID {
+					saved.Add(1)
+				} else if errors.Is(err, realtime.ErrSaveNotRetryable) || errors.Is(err, realtime.ErrRoomCodeUsed) {
+					t.Errorf("an attempt was refused for good: %v", err)
+				}
+			})
+		}
+		attempts.Wait()
+		if saved.Load() == 0 {
+			t.Fatal("no attempt saved the game under the requested ID")
+		}
+		for query, want := range map[string]int{
+			`SELECT count(*) FROM games WHERE room_code = $1`:                                                                                                                1,
+			`SELECT count(*) FROM game_rounds r JOIN games g ON g.id = r.game_id WHERE g.room_code = $1`:                                                                     1,
+			`SELECT count(*) FROM game_participants p JOIN games g ON g.id = p.game_id WHERE g.room_code = $1`:                                                               2,
+			`SELECT count(*) FROM game_participants WHERE guest_session_id = '` + fixture.late.ID().String() + `' AND game_id = (SELECT id FROM games WHERE room_code = $1)`: 1,
+		} {
+			if got := fixture.count(t, query, request.RoomCode); got != want {
+				t.Errorf("%s: got %d, want %d", query, got, want)
+			}
+		}
+	})
+
+	t.Run("a start does not replace a finished game or one of another room", func(t *testing.T) {
+		abandoned, running := fixture.startGame(t, "KEEP0001"), fixture.startGame(t, "KEEP0002")
+		if err := fixture.service.AbandonGame(ctx, realtime.GameAbandonRequest{GameID: abandoned.ID, RoomCode: abandoned.RoomCode}); err != nil {
+			t.Fatal(err)
+		}
+		for name, request := range map[string]realtime.GamePersistenceRequest{
+			"finished":     {GameID: abandoned.ID, RoomCode: "KEEP0001"},
+			"another room": {GameID: running.ID, RoomCode: "KEEP0003"},
+		} {
+			request.WordPackID, request.Host, request.Drawer, request.DurationSeconds = fixture.pack.ID, fixture.host, fixture.host, 30
+			request.Participants = []data.Principal{fixture.host, fixture.other}
+			if _, err := fixture.service.StartGame(ctx, request); err == nil {
+				t.Errorf("%s: the game was replaced", name)
+			}
+		}
+		_, err := fixture.service.StartGame(ctx, realtime.GamePersistenceRequest{
+			GameID: uuid.New(), RoomCode: "KEEP0002", WordPackID: fixture.pack.ID, Host: fixture.host,
+			Participants: []data.Principal{fixture.host, fixture.other}, Drawer: fixture.host, DurationSeconds: 30,
+		})
+		if !errors.Is(err, realtime.ErrRoomCodeUsed) {
+			t.Errorf("expected ErrRoomCodeUsed while another game runs under the code, got %v", err)
+		}
+	})
+
+	t.Run("abandoning a game that was never saved does nothing", func(t *testing.T) {
+		if err := fixture.service.AbandonGame(ctx, realtime.GameAbandonRequest{GameID: uuid.New(), RoomCode: "NEVER001"}); err != nil {
+			t.Fatal(err)
 		}
 	})
 
@@ -294,7 +366,7 @@ func TestGameLifecyclePersistence(t *testing.T) {
 		}
 		for name, packID := range map[string]uuid.UUID{"empty": empty.ID, "inactive": inactive.ID, "unknown": uuid.New()} {
 			_, err := fixture.service.StartGame(ctx, realtime.GamePersistenceRequest{
-				RoomCode: "NOPACK01", WordPackID: packID, Host: fixture.host,
+				GameID: uuid.New(), RoomCode: "NOPACK01", WordPackID: packID, Host: fixture.host,
 				Participants: []data.Principal{fixture.host, fixture.other}, Drawer: fixture.host, DurationSeconds: 30,
 			})
 			if !errors.Is(err, realtime.ErrWordPackUnavailable) {
@@ -342,6 +414,7 @@ func TestGameLifecyclePersistence(t *testing.T) {
 			"BOTWORD2": {fixture.other, nil},
 		} {
 			result, err := fixture.service.StartGame(ctx, realtime.GamePersistenceRequest{
+				GameID:          uuid.New(),
 				RoomCode:        roomCode,
 				WordPackID:      fixture.pack.ID,
 				Host:            fixture.host,

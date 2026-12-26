@@ -13,9 +13,13 @@ import (
 var (
 	ErrSaveNotRetryable     = errors.New("save cannot succeed if repeated")
 	ErrSaveRetriesExhausted = errors.New("save retries exhausted")
+	ErrRoomCodeUsed         = errors.New("this room code has already been used; choose a new room")
 )
 
+// GamePersistenceRequest is safe to repeat with the same GameID, also with other
+// players: a game saved earlier, whose reply was lost, is replaced.
 type GamePersistenceRequest struct {
+	GameID           uuid.UUID
 	RoomCode         string
 	WordPackID       uuid.UUID
 	SettingsSnapshot json.RawMessage
@@ -106,6 +110,6 @@ type GameLifecycle interface {
 	EndRound(context.Context, RoundEndRequest) error
 	EndGame(context.Context, GameEndRequest) (*GameEndResult, error)
 	// AbandonGame closes a game that cannot be completed. It does nothing if the
-	// game has already ended.
+	// game has already ended or was never saved.
 	AbandonGame(context.Context, GameAbandonRequest) error
 }

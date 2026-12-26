@@ -1,0 +1,21 @@
+{
+  "chat": {
+    "type": "chat_message",
+    "data": "hello"
+  },
+  "draw_stroke": {
+    "type": "draw_stroke",
+    "data": {
+      "from_x": 0.25,
+      "from_y": 0.5,
+      "to_x": 0.75,
+      "to_y": 1,
+      "color": "#111827",
+      "brush_size": 0.01
+    }
+  },
+  "leave": {
+    "type": "chat_message",
+    "data": "/quit"
+  }
+}

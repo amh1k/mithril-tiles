@@ -2,6 +2,7 @@ package realtime
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -192,9 +193,15 @@ func (r *Room) closeIfEmpty() {
 		r.close()
 	}
 	r.mu.Unlock()
-	if empty && r.deleteRoom != nil {
+	if !empty {
+		return
+	}
+	if r.deleteRoom != nil {
 		r.deleteRoom(r.roomCode)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), r.settings.StartTimeout)
+	defer cancel()
+	r.abandonSavedGame(ctx) // of a start that failed without a clear answer
 }
 
 func (r *Room) vacateLocked(player *Player) {

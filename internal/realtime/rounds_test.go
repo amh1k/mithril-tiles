@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,12 +15,16 @@ import (
 	"mithrilTiles.abdulmoiz.net/internal/data"
 )
 
-var errDatabaseDown = errors.New("database is down")
+var (
+	errDatabaseDown = errors.New("database is down")
+	errReplyLost    = errors.New("connection lost before the reply")
+)
 
 // fakeLifecycle records what a room saves. A hook may fail a call; it receives
 // the number of the call, counted per method from 1.
 type fakeLifecycle struct {
 	onStartGame  func(call int) error
+	startReply   func(call int) error // an error loses the reply of a saved start
 	onStartRound func(call int) error
 	onEndRound   func(call int) error
 	onEndGame    func(call int) error
@@ -57,8 +62,16 @@ func (f *fakeLifecycle) StartGame(ctx context.Context, request GamePersistenceRe
 	if err != nil {
 		return nil, err
 	}
+	if f.startReply != nil {
+		f.mu.Lock()
+		call := f.calls["StartGame"]
+		f.mu.Unlock()
+		if err := f.startReply(call); err != nil {
+			return nil, err
+		}
+	}
 	return &GamePersistenceResult{
-		Game:  &data.Game{ID: uuid.New(), RoomCode: request.RoomCode, WordPackID: request.WordPackID},
+		Game:  &data.Game{ID: request.GameID, RoomCode: request.RoomCode, WordPackID: request.WordPackID},
 		Round: &data.GameRound{RoundNumber: 1},
 		Word:  "castle",
 	}, ctx.Err()
@@ -285,6 +298,75 @@ func TestFailedStartReturnsToLobbyAndCanBeRepeated(t *testing.T) {
 	}
 	if err := startGame(room, host); err != nil {
 		t.Fatalf("expected the start to work after failures, got %v", err)
+	}
+}
+
+func TestStartIsRepeatedForTheSameGameWhenItsReplyIsLost(t *testing.T) {
+	lifecycle := &fakeLifecycle{startReply: func(call int) error {
+		if call == 1 {
+			return errReplyLost
+		}
+		return nil
+	}}
+	room := newRunningRoom(t, lifecycle, untimedSettings())
+	host := guest("Host")
+	join(t, room, host)
+	join(t, room, guest("Other"))
+
+	if err := startGame(room, host); err != nil {
+		t.Fatalf("expected the start to be repeated, got %v", err)
+	}
+	waitForRound(t, room, 1)
+	saved := lifecycle.startGames
+	if len(saved) != 2 || saved[0].GameID == uuid.Nil || saved[0].GameID != saved[1].GameID {
+		t.Fatalf("expected two saves of one game, got %+v", saved)
+	}
+	if !room.inspect(func() bool { return room.gameID == saved[0].GameID }) {
+		t.Fatal("the room plays another game than the saved one")
+	}
+}
+
+func TestStartWithUnknownOutcomeCanBeRepeatedOrIsAbandoned(t *testing.T) {
+	settings := untimedSettings()
+	settings.EmptyRoomGrace = 10 * time.Millisecond
+	for name, startsAgain := range map[string]bool{"repeated": true, "abandoned": false} {
+		t.Run(name, func(t *testing.T) {
+			var reachable atomic.Bool
+			lifecycle := &fakeLifecycle{startReply: func(int) error {
+				if reachable.Load() {
+					return nil
+				}
+				return errReplyLost
+			}}
+			room := newRunningRoom(t, lifecycle, settings)
+			host, other := guest("Host"), guest("Other")
+			hostPlayer, otherPlayer := join(t, room, host), join(t, room, other)
+
+			if err := startGame(room, host); !errors.Is(err, errReplyLost) {
+				t.Fatalf("expected the lost reply, got %v", err)
+			}
+			waitForState(t, room, GameStateIdle)
+			reachable.Store(true)
+
+			if startsAgain {
+				if err := startGame(room, host); err != nil {
+					t.Fatal(err)
+				}
+				for _, saved := range lifecycle.startGames {
+					if saved.GameID != lifecycle.startGames[0].GameID {
+						t.Fatal("the room saved a second game")
+					}
+				}
+				return
+			}
+			removeForGood(room, hostPlayer)
+			removeForGood(room, otherPlayer)
+			eventually(t, "the saved game is abandoned", func() bool {
+				return lifecycle.read(func() bool {
+					return len(lifecycle.abandoned) == 1 && lifecycle.abandoned[0].GameID == lifecycle.startGames[0].GameID
+				})
+			})
+		})
 	}
 }
 
